@@ -1,0 +1,8 @@
+config.json
+logs/*
+!logs/.gitkeep
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
+venv/

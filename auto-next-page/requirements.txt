@@ -1,0 +1,7 @@
+opencv-python>=4.10.0
+numpy>=1.26.0
+pyautogui>=0.9.54
+pytesseract>=0.3.13
+pynput>=1.7.7
+Pillow>=10.0.0
+pytest>=8.0.0
