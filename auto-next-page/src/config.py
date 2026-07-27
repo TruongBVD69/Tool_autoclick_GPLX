@@ -5,8 +5,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from runtime_paths import app_root
 
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.json"
+
+DEFAULT_CONFIG_PATH = app_root() / "config.json"
 
 
 @dataclass(frozen=True)
@@ -44,7 +46,7 @@ class ClickTarget:
             raise ValueError("click target name must not be empty")
         if self.order < 1:
             raise ValueError(f"click target '{self.name}' order must be at least 1")
-        if self.trigger not in {"timer_zero"}:
+        if self.trigger not in {"timer_zero", "periodic"}:
             raise ValueError(f"click target '{self.name}' has unsupported trigger: {self.trigger}")
         if self.delay_after_seconds < 0:
             raise ValueError(f"click target '{self.name}' delay_after_seconds must not be negative")
@@ -65,6 +67,7 @@ class AppConfig:
     ocr_digit_whitelist: str = "0123456789"
     ocr_backend: str = "hybrid"
     enable_log: bool = True
+    keep_awake: bool = True
     debug_save_preprocessed: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -142,6 +145,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> AppConfig:
         ocr_digit_whitelist=str(raw.get("ocr_digit_whitelist", "0123456789")),
         ocr_backend=str(raw.get("ocr_backend", "hybrid")),
         enable_log=bool(raw.get("enable_log", True)),
+        keep_awake=bool(raw.get("keep_awake", True)),
         debug_save_preprocessed=bool(raw.get("debug_save_preprocessed", False)),
         metadata=dict(raw.get("metadata", {})),
     )

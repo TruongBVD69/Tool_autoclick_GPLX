@@ -6,3 +6,10 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+.browser-profile/
+profiles/*.json
+!profiles/.gitkeep
+build/
+dist/
+packaging/output/
+*.spec.bak

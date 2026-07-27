@@ -1,49 +1,42 @@
 # Auto Next Page
 
-App Python cho Windows, quan sát bộ đếm 3 vòng tròn `Giờ / Phút / Giây` trên giao diện học trực tuyến và tự click các nút đã cấu hình khi OCR đọc được `0 giờ, 0 phút, 0 giây` ít nhất 2 lần liên tiếp.
+Ứng dụng Python cho Windows, dùng Playwright để theo dõi timer của trang học và tự bấm nút `Trang sau` khi timer thật sự về `0 giờ, 0 phút, 0 giây`.
 
-Tool chỉ chụp màn hình và click bằng PyAutoGUI. Tool không tua video, không sửa JavaScript, không gửi request giả và không can thiệp tiến trình học.
+Luồng chính hiện tại là **Trình duyệt mặc định**. Phần OCR/OpenCV/PyAutoGUI cũ vẫn còn cho chế độ CLI, nhưng giao diện chính không còn dùng xử lý ảnh.
 
-## Tính năng
+## Tính năng chính
 
-- Giao diện desktop bằng `tkinter`.
-- Nút chọn vùng theo dõi thời gian.
-- Nút chọn vùng xác nhận giao diện đã đổi trang.
-- Tạo nhiều nút auto-click, mỗi nút có tên, tọa độ, thứ tự click và event trigger.
-- Trigger hiện hỗ trợ: `timer_zero`.
-- OCR từng phần ba của vùng bộ đếm bằng Tesseract qua `pytesseract`.
-- Tránh nhầm với thanh âm thanh `00:00/00:00` bằng cách chỉ OCR vùng bộ đếm đã chọn.
-- `F8`: bắt đầu hoặc tạm dừng.
-- `Esc`: thoát an toàn.
-- PyAutoGUI fail-safe: đưa chuột vào góc trên bên trái để dừng khẩn cấp.
-- Kiểm tra mỗi giây.
-- Chỉ click sau khi nhận dạng `0,0,0` thành công ít nhất 2 lần liên tiếp.
-- Sau click, khóa click 5 giây và đợi vùng giao diện thay đổi.
-- OCR lỗi hoặc giá trị không hợp lệ sẽ không click và lưu ảnh vào `logs/`.
-- `--debug`: lưu ảnh tiền xử lý và từng vùng OCR.
-- `--dry-run`: vẫn OCR và in trạng thái nhưng tuyệt đối không click.
-- OCR backend `hybrid`: kết hợp OpenCV template matching và Tesseract.
-- `Enable log`: bật/tắt log OCR/rejected trong app. Log lỗi, click và trạng thái vẫn hiện.
+- GUI bằng `tkinter`, mặc định chạy browser mode.
+- Đọc timer từ API countdown mà trang web tự gọi.
+- Click nút `Trang sau` bằng selector Playwright, mặc định `#next-slide-button`.
+- Tự nhận diện tab bài học khi mở nhiều tab theo domain/pattern đã cấu hình.
+- Auto resume khi reload hoặc mất mạng: app tiếp tục nghe API countdown và bám lại tab phù hợp.
+- Lưu profile riêng cho từng website/bộ học trong thư mục `profiles/`.
+- Xuất/nhập profile JSON để chuyển sang máy khác.
+- Lưu lịch sử phiên, timer và lần click vào `logs/session-history.jsonl`.
+- Kiểm tra selector nút trước khi click; nếu không click được sẽ báo lỗi rõ trong log.
+- Bộ lọc an toàn tùy chọn: chỉ click khi API và DOM cùng xác nhận timer.
+- Nút autoclick tọa độ định kỳ để giữ phiên hoặc tránh sleep màn hình.
+- Quét danh sách khóa học của tài khoản, từng bài trong khóa, tiến trình bài, khóa đã hoàn thành và thời gian hoàn thành hiển thị trên web.
+- Mở bài/khóa chưa hoàn thành tiếp theo; khi hết nút `Trang sau`, app có thể tự chuyển sang khóa/bài chưa xong trong catalog đã quét.
+- Hiển thị giới hạn 10 giờ/ngày theo thời lượng phiên app ghi nhận trong ngày.
+- Chế độ chạy thử không click, chạy ẩn, ghi debug, hiện/ẩn log.
+- PyAutoGUI fail-safe cho các nút tọa độ: đưa chuột vào góc trên bên trái để dừng khẩn cấp.
+
+Tool không tua video, không sửa JavaScript trang, không gửi request giả và không can thiệp tiến trình học. Browser mode chỉ quan sát dữ liệu trang tự tải và click nút thật trên giao diện.
 
 ## Cài đặt
 
-### 1. Cài Python 3
-
-Tải Python 3 cho Windows từ:
-
-https://www.python.org/downloads/windows/
-
-Khi cài, chọn `Add python.exe to PATH`.
-
-Kiểm tra:
-
 ```powershell
-python --version
+cd D:\work\Git\Tool_autoclick_GPLX\auto-next-page
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+python -m playwright install chromium
 ```
 
-### 2. Cài Tesseract OCR
-
-Tải bản Windows tại:
+Nếu muốn dùng lại chế độ OCR cũ, cài thêm Tesseract OCR tại:
 
 https://github.com/UB-Mannheim/tesseract/wiki
 
@@ -53,98 +46,134 @@ https://github.com/UB-Mannheim/tesseract/wiki
 C:\Program Files\Tesseract-OCR\tesseract.exe
 ```
 
-Nếu chưa thêm Tesseract vào `PATH`, nhập đường dẫn này vào ô `Tesseract` trong app hoặc truyền bằng `--tesseract-cmd` khi chạy CLI.
-
-### 3. Cài thư viện Python
-
-```powershell
-cd auto-next-page
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-```
-
-## Chạy app GUI
+## Chạy app
 
 ```powershell
 python src\main.py
 ```
 
-Luồng cấu hình:
+Trong giao diện:
 
-1. Bấm `Chọn vùng theo dõi thời gian`.
-2. App sẽ mở overlay ảnh chụp màn hình.
-3. Kéo chuột để vẽ hình chữ nhật bao quanh đúng 3 vòng tròn, nhả chuột trái để xác nhận hoặc `Esc` để hủy.
-4. Bấm `Tạo nút auto-click`.
-5. Nhập tên nút, ví dụ `Trang sau`.
-6. Nhập thứ tự click, ví dụ `1`.
-7. Nhập trigger `timer_zero`.
-8. App sẽ ẩn đi, bạn có 3 giây để đưa chuột tới tâm nút cần click.
-9. Bấm `Bắt đầu / Tạm dừng (F8)`.
+1. Chọn hoặc tạo `Profile`.
+2. Nhập `Đường dẫn web`, thường là `https://daotaoltx.eco-tek.com.vn/`.
+3. Giữ `Selector nút` là `#next-slide-button` nếu web chưa đổi.
+4. Bấm `Bắt đầu / Tạm dừng`.
+5. Đăng nhập hoặc mở bài học trong cửa sổ Chromium Playwright.
+6. Bấm `Kiểm tra selector` để xác nhận app tìm được nút `Trang sau`.
+7. Bấm `Quét khóa học` để app đọc danh sách khóa/bài từ web đang đăng nhập.
+8. Bấm `Mở bài cần học` để tự mở bài đầu tiên chưa đạt 100%.
 
-Cấu hình được lưu vào `config.json`. Nếu trình duyệt đổi vị trí, đổi màn hình hoặc Windows display scaling thay đổi, hãy chọn lại vùng và nút. Nếu dùng nhiều màn hình, Windows có thể trả tọa độ âm cho màn hình nằm bên trái hoặc phía trên màn hình chính; app hỗ trợ trường hợp này.
+`Chạy thử không click` dùng để kiểm tra timer và selector mà tuyệt đối không bấm nút.
 
-## Tạo nhiều nút auto-click
+## Quét Khóa Và Bài Học
 
-Danh sách `Nút auto-click` cho phép tạo nhiều nút. Khi trigger `timer_zero` xảy ra, app click các nút đang bật theo cột `Thứ tự`.
+Khi bấm `Quét khóa học`, app sẽ dùng chính Chromium Playwright đang đăng nhập để mở:
 
-Ví dụ:
-
-- `1 - Đóng popup`, trigger `timer_zero`.
-- `2 - Trang sau`, trigger `timer_zero`.
-
-Dùng các nút `Lên` và `Xuống` để đổi thứ tự. Dùng `Sửa nút` để đổi tên, trigger, delay sau click hoặc chọn lại tọa độ.
-
-Để kiểm tra tọa độ nút:
-
-- Chọn một dòng và bấm `Test nút đã chọn`.
-- Bấm `Test theo thứ tự` để click các nút đang bật theo cột `Thứ tự`.
-- Nếu tick `Dry-run`, app chỉ log vị trí sẽ click và không click thật.
-
-## Chạy thử không click
-
-```powershell
-python src\main.py --dry-run
+```text
+https://daotaoltx.eco-tek.com.vn/slides/all?my=1
 ```
 
-Hoặc tick `Dry-run` trong app trước khi bấm bắt đầu. Chế độ này phù hợp để kiểm tra OCR và trigger; app sẽ không click.
+Sau đó app vào từng khóa để đọc danh sách bài. Kết quả hiện trong bảng `Khóa học và bài học`, gồm:
 
-## Debug OCR
+- Tên khóa và tên bài.
+- Tiến trình `%`.
+- Bài đã xong/chưa xong.
+- Thời gian hoàn thành khóa nếu web hiển thị.
+- Tổng số bài đã xong.
+- Thời lượng phiên app hôm nay so với giới hạn 10 giờ.
 
-```powershell
-python src\main.py --debug --dry-run
+Kết quả quét được lưu tại:
+
+```text
+logs/catalog/latest.json
 ```
 
-Hoặc tick `Debug` trong app. Khi OCR lỗi, ảnh vùng nhận dạng gốc sẽ được lưu vào `logs/`. Khi bật debug, ảnh đã tiền xử lý và từng vùng OCR của 3 vòng tròn được lưu vào `logs/debug/`.
+Checkbox `Tự chuyển sang khóa/bài chưa xong` dùng catalog đã quét. Khi timer về 0 mà nút `Trang sau` không còn khả dụng, app sẽ mở bài/khóa chưa hoàn thành tiếp theo thay vì click tọa độ.
 
-Nếu OCR thường xuyên sai:
+## Nút Autoclick Tọa Độ
 
-- Thử backend `hybrid` hoặc `opencv` trong app. `hybrid` là mặc định.
-- Chọn lại vùng bộ đếm, tránh lấy dính thanh âm thanh phía trên.
-- Phóng to trình duyệt để số trong vòng tròn rõ hơn.
-- Đảm bảo Tesseract OCR đã cài đúng đường dẫn.
-- Kiểm tra ảnh trong `logs/` để xem vùng crop có đúng 3 vòng tròn không.
+Bấm `Thêm nút`, nhập:
 
-## Chạy CLI cũ
+- `periodic`: click định kỳ theo số giây đã nhập, dùng để giữ phiên/tránh sleep.
+- `timer_zero`: click tọa độ khi timer về 0, chỉ dùng khi thật sự cần nút phụ theo tọa độ.
 
-GUI là mặc định. Nếu muốn chạy kiểu terminal:
+Sau đó app sẽ cho chọn tọa độ bằng một lần click chuột trái trên overlay chụp màn hình. Có thể dùng `Test nút` hoặc `Test tất cả` để kiểm tra.
+
+## Profile Và Lịch Sử
+
+- Profile lưu tại `profiles/<ten-profile>.json`.
+- Lịch sử chạy/click lưu tại `logs/session-history.jsonl`.
+- Debug payload API countdown lưu tại `logs/browser-debug/` khi bật `Ghi debug`.
+
+Khi mở app GUI, app tự:
+
+- Nạp lại `logs/catalog/latest.json` nếu có để hiện ngay danh sách khóa/bài cũ.
+- Nạp lại `logs/browser-state.json` để lấy URL cuối cùng.
+- Mở Chromium Playwright bằng `.browser-profile/` đã lưu đăng nhập.
+- Vào lại URL cuối cùng nếu có, nếu không thì dùng URL trong profile.
+
+Sau khi timer về 0 và app chuyển bài bằng `Trang sau`, app tự quét lại catalog bằng tab phụ để bảng tiến trình cập nhật. Tab học chính không bị dùng để quét danh sách khóa.
+
+## CLI Browser
 
 ```powershell
-python src\main.py --cli
+python src\main.py --mode browser --url "https://daotaoltx.eco-tek.com.vn/" --debug
 ```
 
-Hiệu chỉnh qua terminal:
+Chạy thử:
+
+```powershell
+python src\main.py --mode browser --url "https://daotaoltx.eco-tek.com.vn/" --dry-run --debug
+```
+
+Tự mở Chromium rồi bạn tự vào bài:
+
+```powershell
+python src\main.py --mode browser --manual
+```
+
+## Chế Độ OCR Cũ
+
+Chỉ dùng khi cần quay lại phương án chụp màn hình:
 
 ```powershell
 python src\main.py --cli --calibrate --tesseract-cmd "C:\Program Files\Tesseract-OCR\tesseract.exe"
+python src\main.py --cli --debug --dry-run
 ```
 
-## Chạy test
+## Chạy Test
 
 ```powershell
-cd auto-next-page
 python -m pytest
 ```
 
-Các test tập trung vào cấu hình, migration cấu hình cũ, tiền xử lý ảnh, tách 3 vùng OCR, parse số OCR và validate `giờ/phút/giây`.
+## Build Portable
+
+```powershell
+cd D:\work\Git\Tool_autoclick_GPLX\auto-next-page
+.\tools\build_portable.ps1
+```
+
+Kết quả:
+
+```text
+dist\AutoNextPage\AutoNextPage.exe
+```
+
+## Build Installer Inno Setup
+
+```powershell
+.\tools\build_installer.ps1
+```
+
+Kết quả:
+
+```text
+packaging\output\AutoNextPageSetup.exe
+```
+
+Lưu ý:
+
+- Portable/installer sẽ dùng `logs`, `profiles`, `config.json`, `.browser-profile` cạnh thư mục app.
+- Lần build đầu có thể phải tải Chromium cho Playwright.
+- Nếu máy đích chưa có Chromium trong `ms-playwright`, app sẽ dùng browser cache đã đóng gói cùng bản portable.

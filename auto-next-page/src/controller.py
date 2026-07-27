@@ -12,6 +12,7 @@ from pynput import keyboard
 
 from config import AppConfig
 from screen_capture import capture_region, logical_point_to_virtual_image_point, save_image
+from power import prevent_sleep, restore_sleep
 from timer_reader import TimerReadError, TimerValue, image_difference_score, read_timer
 
 
@@ -41,6 +42,7 @@ class AutoNextController:
         self._last_valid_timer_monotonic = 0.0
         self._initial_timer_reads: list[tuple[TimerValue, float]] = []
         self.status_callback = status_callback
+        self._last_keep_awake_monotonic = 0.0
 
     def _emit(self, message: str, *, force: bool = False) -> None:
         if not force and not self.config.enable_log:
@@ -80,23 +82,30 @@ class AutoNextController:
         pyautogui.FAILSAFE = True
         self._emit("PAUSED - nhan F8 de bat dau/tam dung, Esc de thoat.", force=True)
         self.start_hotkeys()
+        prevent_sleep(self.config.keep_awake)
 
-        while not self.stop_event.is_set():
-            if not self.running:
-                time.sleep(0.1)
-                continue
+        try:
+            while not self.stop_event.is_set():
+                if self.config.keep_awake and time.monotonic() - self._last_keep_awake_monotonic >= 30.0:
+                    prevent_sleep(True)
+                    self._last_keep_awake_monotonic = time.monotonic()
+                if not self.running:
+                    time.sleep(0.1)
+                    continue
 
-            loop_started = time.monotonic()
-            try:
-                self._tick()
-            except pyautogui.FailSafeException:
-                self._emit("PyAutoGUI fail-safe: chuot da vao goc tren ben trai. Thoat.", force=True)
-                self.stop_event.set()
-            except Exception:
-                logging.exception("Unexpected controller error")
+                loop_started = time.monotonic()
+                try:
+                    self._tick()
+                except pyautogui.FailSafeException:
+                    self._emit("PyAutoGUI fail-safe: chuot da vao goc tren ben trai. Thoat.", force=True)
+                    self.stop_event.set()
+                except Exception:
+                    logging.exception("Unexpected controller error")
 
-            elapsed = time.monotonic() - loop_started
-            time.sleep(max(0.0, self.config.poll_interval_seconds - elapsed))
+                elapsed = time.monotonic() - loop_started
+                time.sleep(max(0.0, self.config.poll_interval_seconds - elapsed))
+        finally:
+            restore_sleep(self.config.keep_awake)
 
     def _tick(self) -> None:
         image = capture_region(self.config.timer_region)

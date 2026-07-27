@@ -1,121 +1,103 @@
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
 import tkinter as tk
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import pyautogui
-import pytesseract
 from PIL import ImageTk
 
-from config import AppConfig, ClickTarget, Point, Rect, config_exists, load_config, save_config
-from controller import AutoNextController
+from browser_controller import BrowserAutoNextController, BrowserRunOptions
+from config import ClickTarget, Point
+from course_catalog import CourseCatalog, catalog_from_dict, format_duration
+from runtime_paths import app_root
 from screen_capture import (
-    capture_region,
     capture_virtual_screen_pil,
     enable_windows_dpi_awareness,
     logical_point_to_virtual_image_point,
-    region_to_virtual_image_crop_box,
-    save_image,
     virtual_screen_bounds,
 )
-from timer_reader import TimerReadError, read_timer
 
 
-class RegionSelector(tk.Toplevel):
-    def __init__(self, parent: tk.Tk, title: str) -> None:
-        super().__init__(parent)
-        self.result: Rect | None = None
-        self.bounds = virtual_screen_bounds()
-        self.start_x = 0
-        self.start_y = 0
-        self.rect_id: int | None = None
+@dataclass
+class BrowserProfile:
+    name: str = "default"
+    url: str = "https://daotaoltx.eco-tek.com.vn/"
+    next_button_selector: str = "#next-slide-button"
+    next_button_text: str = "Trang sau"
+    poll_interval_seconds: float = 0.5
+    debug: bool = False
+    dry_run: bool = False
+    show_log: bool = True
+    keep_awake: bool = True
+    headless: bool = False
+    auto_open_url: bool = True
+    safe_dom_confirmation: bool = False
+    lesson_url_pattern: str = "daotaoltx.eco-tek.com.vn"
+    auto_open_next_course: bool = True
+    auto_click_buttons: list[ClickTarget] = field(default_factory=list)
 
-        self.title(title)
-        self.overrideredirect(True)
-        self.attributes("-topmost", True)
-        self.geometry(f"{self.bounds.width}x{self.bounds.height}+{self.bounds.left}+{self.bounds.top}")
-        self.focus_force()
-        self.grab_set()
 
-        screenshot = capture_virtual_screen_pil()
-        if screenshot.size != (self.bounds.width, self.bounds.height):
-            screenshot = screenshot.resize((self.bounds.width, self.bounds.height))
-        self.photo = ImageTk.PhotoImage(screenshot)
+def _profiles_dir(project_root: Path) -> Path:
+    return project_root / "profiles"
 
-        self.canvas = tk.Canvas(self, cursor="crosshair", highlightthickness=0)
-        self.canvas.pack(fill=tk.BOTH, expand=True)
-        self.canvas.create_image(0, 0, image=self.photo, anchor=tk.NW)
-        self.canvas.create_text(
-            18,
-            18,
-            text="Keo chuot de chon vung, nha chuot de xac nhan. Esc de huy.",
-            anchor=tk.NW,
-            fill="white",
-            font=("Segoe UI", 15, "bold"),
-        )
-        self.canvas.create_text(
-            20,
-            20,
-            text="Keo chuot de chon vung, nha chuot de xac nhan. Esc de huy.",
-            anchor=tk.NW,
-            fill="black",
-            font=("Segoe UI", 15, "bold"),
-        )
 
-        self.canvas.bind("<ButtonPress-1>", self._on_press)
-        self.canvas.bind("<B1-Motion>", self._on_drag)
-        self.canvas.bind("<ButtonRelease-1>", self._on_release)
-        self.bind("<Return>", self._confirm)
-        self.bind("<Escape>", self._cancel)
+def _profile_path(project_root: Path, name: str) -> Path:
+    safe_name = "".join(ch for ch in name.strip() if ch.isalnum() or ch in ("-", "_")).strip() or "default"
+    return _profiles_dir(project_root) / f"{safe_name}.json"
 
-    def _on_press(self, event) -> None:
-        self.start_x = int(event.x)
-        self.start_y = int(event.y)
-        if self.rect_id is not None:
-            self.canvas.delete(self.rect_id)
-        self.rect_id = self.canvas.create_rectangle(
-            self.start_x,
-            self.start_y,
-            self.start_x,
-            self.start_y,
-            outline="#00ff66",
-            width=3,
-        )
 
-    def _on_drag(self, event) -> None:
-        if self.rect_id is None:
-            return
-        self.canvas.coords(self.rect_id, self.start_x, self.start_y, int(event.x), int(event.y))
+def _point_from_dict(data: dict[str, object]) -> Point:
+    return Point(x=int(data["x"]), y=int(data["y"]))
 
-    def _on_release(self, event) -> None:
-        self._set_result_from_canvas_points(self.start_x, self.start_y, int(event.x), int(event.y))
-        self._confirm()
 
-    def _set_result_from_canvas_points(self, x1: int, y1: int, x2: int, y2: int) -> None:
-        self.result = Rect(
-            left=self.bounds.left + min(x1, x2),
-            top=self.bounds.top + min(y1, y2),
-            width=abs(x2 - x1),
-            height=abs(y2 - y1),
-        )
+def _target_from_dict(data: dict[str, object]) -> ClickTarget:
+    point_data = data.get("point", data)
+    if not isinstance(point_data, dict):
+        raise ValueError("point không hợp lệ")
+    return ClickTarget(
+        name=str(data.get("name", "Nút tự động")),
+        point=_point_from_dict(point_data),
+        order=int(data.get("order", 1)),
+        trigger=str(data.get("trigger", "periodic")),
+        enabled=bool(data.get("enabled", True)),
+        delay_after_seconds=float(data.get("delay_after_seconds", 60.0)),
+    )
 
-    def _confirm(self, _event=None) -> None:
-        if self.result is None:
-            return
-        try:
-            self.result.validate("selected_region")
-        except ValueError:
-            messagebox.showerror("Vung khong hop le", "Hay keo mot vung co kich thuoc lon hon.")
-            return
-        self.destroy()
 
-    def _cancel(self, _event=None) -> None:
-        self.result = None
-        self.destroy()
+def load_browser_profile(path: Path) -> BrowserProfile:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    targets = [_target_from_dict(item) for item in raw.get("auto_click_buttons", [])]
+    profile = BrowserProfile(
+        name=str(raw.get("name", path.stem)),
+        url=str(raw.get("url", "https://daotaoltx.eco-tek.com.vn/")),
+        next_button_selector=str(raw.get("next_button_selector", "#next-slide-button")),
+        next_button_text=str(raw.get("next_button_text", "Trang sau")),
+        poll_interval_seconds=float(raw.get("poll_interval_seconds", 0.5)),
+        debug=bool(raw.get("debug", False)),
+        dry_run=bool(raw.get("dry_run", False)),
+        show_log=bool(raw.get("show_log", True)),
+        keep_awake=bool(raw.get("keep_awake", True)),
+        headless=bool(raw.get("headless", False)),
+        auto_open_url=bool(raw.get("auto_open_url", True)),
+        safe_dom_confirmation=bool(raw.get("safe_dom_confirmation", False)),
+        lesson_url_pattern=str(raw.get("lesson_url_pattern", "daotaoltx.eco-tek.com.vn")),
+        auto_open_next_course=bool(raw.get("auto_open_next_course", True)),
+        auto_click_buttons=targets,
+    )
+    return profile
+
+
+def save_browser_profile(project_root: Path, profile: BrowserProfile) -> Path:
+    path = _profile_path(project_root, profile.name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(asdict(profile), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
 
 
 class PointSelector(tk.Toplevel):
@@ -139,7 +121,7 @@ class PointSelector(tk.Toplevel):
         self.canvas = tk.Canvas(self, cursor="crosshair", highlightthickness=0)
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.canvas.create_image(0, 0, image=self.photo, anchor=tk.NW)
-        text = "Click vao tam nut can auto-click. Esc de huy."
+        text = "Nhấn chuột trái vào đúng điểm cần tự động click. Esc để hủy."
         self.canvas.create_text(18, 18, text=text, anchor=tk.NW, fill="white", font=("Segoe UI", 15, "bold"))
         self.canvas.create_text(20, 20, text=text, anchor=tk.NW, fill="black", font=("Segoe UI", 15, "bold"))
 
@@ -147,10 +129,7 @@ class PointSelector(tk.Toplevel):
         self.bind("<Escape>", self._cancel)
 
     def _on_release(self, event) -> None:
-        self.result = Point(
-            x=self.bounds.left + int(event.x),
-            y=self.bounds.top + int(event.y),
-        )
+        self.result = Point(x=self.bounds.left + int(event.x), y=self.bounds.top + int(event.y))
         self.destroy()
 
     def _cancel(self, _event=None) -> None:
@@ -169,36 +148,41 @@ class AutoNextGui(tk.Tk):
         tesseract_cmd: str | None = None,
     ) -> None:
         super().__init__()
-        self.title("Auto Next Page")
-        self.geometry("900x620")
-        self.minsize(820, 560)
+        self.title("Tự động sang trang")
+        self.geometry("980x680")
+        self.minsize(900, 620)
 
-        self.config_path = config_path
+        self.project_root = app_root()
         self.logs_dir = logs_dir
-        self.config_data: AppConfig | None = load_config(config_path) if config_exists(config_path) else None
-        self.controller: AutoNextController | None = None
-        self.controller_thread: threading.Thread | None = None
+        self.browser_controller: BrowserAutoNextController | None = None
+        self.browser_thread: threading.Thread | None = None
 
-        self.status_var = tk.StringVar(value="PAUSED")
-        self.timer_region_var = tk.StringVar(value="")
-        self.page_region_var = tk.StringVar(value="")
-        self.tesseract_var = tk.StringVar(value="")
-        self.ocr_backend_var = tk.StringVar(value="hybrid")
-        self.debug_var = tk.BooleanVar(value=debug)
+        self.profile_name_var = tk.StringVar(value="default")
+        self.url_var = tk.StringVar(value="https://daotaoltx.eco-tek.com.vn/")
+        self.selector_var = tk.StringVar(value="#next-slide-button")
+        self.button_text_var = tk.StringVar(value="Trang sau")
+        self.poll_var = tk.DoubleVar(value=0.5)
+        self.url_pattern_var = tk.StringVar(value="daotaoltx.eco-tek.com.vn")
+        self.auto_open_var = tk.BooleanVar(value=True)
+        self.headless_var = tk.BooleanVar(value=False)
         self.dry_run_var = tk.BooleanVar(value=dry_run)
-        self.enable_log_var = tk.BooleanVar(value=True)
+        self.debug_var = tk.BooleanVar(value=debug)
+        self.show_log_var = tk.BooleanVar(value=True)
+        self.keep_awake_var = tk.BooleanVar(value=True)
+        self.safe_dom_var = tk.BooleanVar(value=False)
+        self.auto_next_course_var = tk.BooleanVar(value=True)
+        self.status_var = tk.StringVar(value="TẠM DỪNG")
+        self.catalog_summary_var = tk.StringVar(value="Chưa quét khóa học.")
 
-        if tesseract_cmd:
-            self.tesseract_var.set(tesseract_cmd)
-        elif self.config_data is not None and self.config_data.tesseract_cmd:
-            self.tesseract_var.set(self.config_data.tesseract_cmd)
-        if self.config_data is not None:
-            self.ocr_backend_var.set(self.config_data.ocr_backend)
-            self.enable_log_var.set(self.config_data.enable_log)
+        self.targets: list[ClickTarget] = []
+        self.latest_catalog: CourseCatalog | None = None
 
         self._build_ui()
-        self._refresh_view()
+        self._load_profile_names()
+        self._load_selected_profile()
+        self._load_latest_catalog()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(600, self._auto_start_browser)
 
     def _build_ui(self) -> None:
         root = ttk.Frame(self, padding=12)
@@ -206,111 +190,258 @@ class AutoNextGui(tk.Tk):
 
         header = ttk.Frame(root)
         header.pack(fill=tk.X)
-        ttk.Label(header, text="Auto Next Page", font=("Segoe UI", 16, "bold")).pack(side=tk.LEFT)
+        ttk.Label(header, text="Tự động sang trang", font=("Segoe UI", 16, "bold")).pack(side=tk.LEFT)
         ttk.Label(header, textvariable=self.status_var, font=("Segoe UI", 12, "bold")).pack(side=tk.RIGHT)
 
-        settings = ttk.LabelFrame(root, text="Cau hinh nhan dang", padding=10)
-        settings.pack(fill=tk.X, pady=(12, 8))
-        settings.columnconfigure(1, weight=1)
+        profile_frame = ttk.LabelFrame(root, text="Profile", padding=10)
+        profile_frame.pack(fill=tk.X, pady=(10, 8))
+        profile_frame.columnconfigure(1, weight=1)
+        ttk.Label(profile_frame, text="Cấu hình").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.profile_combo = ttk.Combobox(profile_frame, textvariable=self.profile_name_var, width=24)
+        self.profile_combo.grid(row=0, column=1, sticky="w")
+        self.profile_combo.bind("<<ComboboxSelected>>", lambda _event: self._load_selected_profile())
+        ttk.Button(profile_frame, text="Tải", command=self._load_selected_profile).grid(row=0, column=2, padx=(8, 0))
+        ttk.Button(profile_frame, text="Lưu", command=self._save_profile).grid(row=0, column=3, padx=(8, 0))
+        ttk.Button(profile_frame, text="Xuất", command=self._export_profile).grid(row=0, column=4, padx=(8, 0))
+        ttk.Button(profile_frame, text="Nhập", command=self._import_profile).grid(row=0, column=5, padx=(8, 0))
 
-        ttk.Button(settings, text="Chon vung theo doi thoi gian", command=self._select_timer_region).grid(
-            row=0, column=0, sticky="ew", padx=(0, 8), pady=4
+        browser_frame = ttk.LabelFrame(root, text="Trình duyệt mặc định", padding=10)
+        browser_frame.pack(fill=tk.X, pady=(0, 8))
+        browser_frame.columnconfigure(1, weight=1)
+
+        ttk.Label(browser_frame, text="Đường dẫn web").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(browser_frame, textvariable=self.url_var).grid(row=0, column=1, sticky="ew", pady=4)
+        ttk.Label(browser_frame, text="Selector nút").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(browser_frame, textvariable=self.selector_var).grid(row=1, column=1, sticky="ew", pady=4)
+        ttk.Label(browser_frame, text="Tên nút").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(browser_frame, textvariable=self.button_text_var).grid(row=2, column=1, sticky="ew", pady=4)
+        ttk.Label(browser_frame, text="Nhận diện tab").grid(row=3, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(browser_frame, textvariable=self.url_pattern_var).grid(row=3, column=1, sticky="ew", pady=4)
+        ttk.Label(browser_frame, text="Chu kỳ kiểm tra").grid(row=4, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Spinbox(browser_frame, from_=0.2, to=5.0, increment=0.1, textvariable=self.poll_var, width=8).grid(
+            row=4, column=1, sticky="w", pady=4
         )
-        ttk.Label(settings, textvariable=self.timer_region_var).grid(row=0, column=1, sticky="w", pady=4)
-        ttk.Button(settings, text="Test OCR vung nay", command=self._test_ocr).grid(
-            row=0, column=2, sticky="ew", padx=(8, 0), pady=4
+
+        options = ttk.Frame(browser_frame)
+        options.grid(row=5, column=1, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(options, text="Tự mở đường dẫn", variable=self.auto_open_var).pack(side=tk.LEFT)
+        ttk.Checkbutton(options, text="Chạy ẩn", variable=self.headless_var).pack(side=tk.LEFT, padx=(12, 0))
+        ttk.Checkbutton(options, text="Chạy thử không click", variable=self.dry_run_var).pack(side=tk.LEFT, padx=(12, 0))
+        ttk.Checkbutton(options, text="Ghi debug", variable=self.debug_var).pack(side=tk.LEFT, padx=(12, 0))
+        ttk.Checkbutton(options, text="Hiện log", variable=self.show_log_var).pack(side=tk.LEFT, padx=(12, 0))
+        ttk.Checkbutton(options, text="Giữ máy không ngủ", variable=self.keep_awake_var).pack(side=tk.LEFT, padx=(12, 0))
+
+        safety = ttk.Frame(browser_frame)
+        safety.grid(row=6, column=1, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(safety, text="Chỉ click khi API và DOM cùng xác nhận", variable=self.safe_dom_var).pack(side=tk.LEFT)
+        ttk.Checkbutton(safety, text="Tự chuyển sang khóa/bài chưa xong", variable=self.auto_next_course_var).pack(
+            side=tk.LEFT, padx=(12, 0)
         )
 
-        ttk.Button(settings, text="Chon vung xac nhan doi trang", command=self._select_page_change_region).grid(
-            row=1, column=0, sticky="ew", padx=(0, 8), pady=4
+        action_frame = ttk.Frame(root)
+        action_frame.pack(fill=tk.X, pady=(0, 8))
+        ttk.Button(action_frame, text="Bắt đầu / Tạm dừng", command=self._toggle_browser_running).pack(side=tk.LEFT)
+        ttk.Button(action_frame, text="Kiểm tra selector", command=self._request_selector_check).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(action_frame, text="Quét khóa học", command=self._request_catalog_scan).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(action_frame, text="Mở bài cần học", command=self._request_open_next_lesson).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(action_frame, text="Ẩn xuống nền", command=self.iconify).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(action_frame, text="Thoát an toàn", command=self._on_close).pack(side=tk.RIGHT)
+
+        catalog_frame = ttk.LabelFrame(root, text="Khóa học và bài học", padding=10)
+        catalog_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+        catalog_frame.columnconfigure(0, weight=1)
+        catalog_frame.rowconfigure(1, weight=1)
+        ttk.Label(catalog_frame, textvariable=self.catalog_summary_var).grid(row=0, column=0, sticky="w", pady=(0, 6))
+        self.catalog_tree = ttk.Treeview(
+            catalog_frame,
+            columns=("progress", "time", "status", "url"),
+            show="tree headings",
+            height=8,
         )
-        ttk.Label(settings, textvariable=self.page_region_var).grid(row=1, column=1, sticky="w", pady=4)
+        self.catalog_tree.heading("#0", text="Tên khóa / bài")
+        self.catalog_tree.heading("progress", text="Tiến trình")
+        self.catalog_tree.heading("time", text="Thời gian")
+        self.catalog_tree.heading("status", text="Trạng thái")
+        self.catalog_tree.heading("url", text="URL")
+        self.catalog_tree.column("#0", width=360)
+        self.catalog_tree.column("progress", width=90, anchor=tk.CENTER)
+        self.catalog_tree.column("time", width=120, anchor=tk.CENTER)
+        self.catalog_tree.column("status", width=110, anchor=tk.CENTER)
+        self.catalog_tree.column("url", width=260)
+        self.catalog_tree.grid(row=1, column=0, sticky="nsew")
+        catalog_scrollbar = ttk.Scrollbar(catalog_frame, orient=tk.VERTICAL, command=self.catalog_tree.yview)
+        catalog_scrollbar.grid(row=1, column=1, sticky="ns")
+        self.catalog_tree.configure(yscrollcommand=catalog_scrollbar.set)
 
-        ttk.Label(settings, text="Tesseract").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=4)
-        ttk.Entry(settings, textvariable=self.tesseract_var).grid(row=2, column=1, sticky="ew", pady=4)
-
-        ttk.Label(settings, text="OCR backend").grid(row=3, column=0, sticky="w", padx=(0, 8), pady=4)
-        ttk.Combobox(
-            settings,
-            textvariable=self.ocr_backend_var,
-            values=("hybrid", "opencv", "tesseract"),
-            state="readonly",
-            width=14,
-        ).grid(row=3, column=1, sticky="w", pady=4)
-
-        options = ttk.Frame(settings)
-        options.grid(row=4, column=1, sticky="w", pady=4)
-        ttk.Checkbutton(options, text="Debug", variable=self.debug_var, command=self._save_current_config).pack(side=tk.LEFT)
-        ttk.Checkbutton(options, text="Dry-run", variable=self.dry_run_var).pack(side=tk.LEFT, padx=(12, 0))
-        ttk.Checkbutton(options, text="Enable log", variable=self.enable_log_var, command=self._save_current_config).pack(side=tk.LEFT, padx=(12, 0))
-
-        buttons_frame = ttk.LabelFrame(root, text="Nut auto-click", padding=10)
-        buttons_frame.pack(fill=tk.BOTH, expand=True, pady=8)
+        buttons_frame = ttk.LabelFrame(root, text="Nút autoclick tọa độ", padding=10)
+        buttons_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
         buttons_frame.columnconfigure(0, weight=1)
         buttons_frame.rowconfigure(0, weight=1)
 
         self.targets_tree = ttk.Treeview(
             buttons_frame,
-            columns=("order", "name", "trigger", "x", "y", "enabled", "delay"),
+            columns=("order", "name", "trigger", "x", "y", "enabled", "interval"),
             show="headings",
-            height=8,
+            height=6,
         )
-        for column, label, width in (
-            ("order", "Thu tu", 70),
-            ("name", "Ten nut", 180),
-            ("trigger", "Event trigger", 120),
+        columns = (
+            ("order", "Thứ tự", 70),
+            ("name", "Tên nút", 180),
+            ("trigger", "Sự kiện", 120),
             ("x", "X", 80),
             ("y", "Y", 80),
-            ("enabled", "Bat", 70),
-            ("delay", "Delay sau click", 120),
-        ):
+            ("enabled", "Bật", 70),
+            ("interval", "Chu kỳ/đợi", 110),
+        )
+        for column, label, width in columns:
             self.targets_tree.heading(column, text=label)
             self.targets_tree.column(column, width=width, anchor=tk.CENTER if column != "name" else tk.W)
         self.targets_tree.grid(row=0, column=0, sticky="nsew")
-
         scrollbar = ttk.Scrollbar(buttons_frame, orient=tk.VERTICAL, command=self.targets_tree.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
         self.targets_tree.configure(yscrollcommand=scrollbar.set)
 
         target_actions = ttk.Frame(buttons_frame)
         target_actions.grid(row=1, column=0, sticky="w", pady=(8, 0))
-        ttk.Button(target_actions, text="Tao nut auto-click", command=self._add_click_target).pack(side=tk.LEFT)
-        ttk.Button(target_actions, text="Sua nut", command=self._edit_selected_target).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(target_actions, text="Xoa nut", command=self._delete_selected_target).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(target_actions, text="Len", command=lambda: self._move_selected_target(-1)).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(target_actions, text="Xuong", command=lambda: self._move_selected_target(1)).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(target_actions, text="Test nut da chon", command=self._test_selected_target).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(target_actions, text="Test theo thu tu", command=self._test_all_targets).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(target_actions, text="Thêm nút", command=self._add_click_target).pack(side=tk.LEFT)
+        ttk.Button(target_actions, text="Sửa nút", command=self._edit_selected_target).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(target_actions, text="Xóa nút", command=self._delete_selected_target).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(target_actions, text="Lên", command=lambda: self._move_selected_target(-1)).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(target_actions, text="Xuống", command=lambda: self._move_selected_target(1)).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(target_actions, text="Test nút", command=self._test_selected_target).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(target_actions, text="Test tất cả", command=self._test_all_targets).pack(side=tk.LEFT, padx=(8, 0))
 
-        controls = ttk.Frame(root)
-        controls.pack(fill=tk.X, pady=(8, 0))
-        ttk.Button(controls, text="Bat dau / Tam dung (F8)", command=self._toggle_running).pack(side=tk.LEFT)
-        ttk.Button(controls, text="Dung va thoat (Esc)", command=self._on_close).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(controls, text="Luu cau hinh", command=self._save_current_config).pack(side=tk.LEFT, padx=(8, 0))
-
-        log_frame = ttk.LabelFrame(root, text="Trang thai", padding=8)
-        log_frame.pack(fill=tk.BOTH, expand=False, pady=(8, 0))
+        log_frame = ttk.LabelFrame(root, text="Trạng thái", padding=8)
+        log_frame.pack(fill=tk.BOTH, expand=True)
         self.log_text = tk.Text(log_frame, height=8, wrap=tk.WORD)
         self.log_text.pack(fill=tk.BOTH, expand=True)
+        self.log_text.tag_configure("ok", foreground="#147d33")
+        self.log_text.tag_configure("warn", foreground="#9a6700")
+        self.log_text.tag_configure("error", foreground="#cf222e")
+        self.log_text.tag_configure("click", foreground="#0969da")
 
-    def _refresh_view(self) -> None:
-        config = self.config_data
-        if config is None:
-            self.timer_region_var.set("Chua chon")
-            self.page_region_var.set("Chua chon")
-            targets: list[ClickTarget] = []
+    def _current_profile(self) -> BrowserProfile:
+        return BrowserProfile(
+            name=self.profile_name_var.get().strip() or "default",
+            url=self.url_var.get().strip() or "https://daotaoltx.eco-tek.com.vn/",
+            next_button_selector=self.selector_var.get().strip() or "#next-slide-button",
+            next_button_text=self.button_text_var.get().strip() or "Trang sau",
+            poll_interval_seconds=max(0.2, float(self.poll_var.get())),
+            debug=bool(self.debug_var.get()),
+            dry_run=bool(self.dry_run_var.get()),
+            show_log=bool(self.show_log_var.get()),
+            keep_awake=bool(self.keep_awake_var.get()),
+            headless=bool(self.headless_var.get()),
+            auto_open_url=bool(self.auto_open_var.get()),
+            safe_dom_confirmation=bool(self.safe_dom_var.get()),
+            lesson_url_pattern=self.url_pattern_var.get().strip() or "daotaoltx.eco-tek.com.vn",
+            auto_open_next_course=bool(self.auto_next_course_var.get()),
+            auto_click_buttons=sorted(self.targets, key=lambda item: item.order),
+        )
+
+    def _apply_profile(self, profile: BrowserProfile) -> None:
+        self.profile_name_var.set(profile.name)
+        self.url_var.set(profile.url)
+        self.selector_var.set(profile.next_button_selector)
+        self.button_text_var.set(profile.next_button_text)
+        self.poll_var.set(profile.poll_interval_seconds)
+        self.debug_var.set(profile.debug)
+        self.dry_run_var.set(profile.dry_run)
+        self.show_log_var.set(profile.show_log)
+        self.keep_awake_var.set(profile.keep_awake)
+        self.headless_var.set(profile.headless)
+        self.auto_open_var.set(profile.auto_open_url)
+        self.safe_dom_var.set(profile.safe_dom_confirmation)
+        self.auto_next_course_var.set(profile.auto_open_next_course)
+        self.url_pattern_var.set(profile.lesson_url_pattern)
+        self.targets = sorted(profile.auto_click_buttons, key=lambda item: item.order)
+        self._refresh_targets()
+
+    def _load_profile_names(self) -> None:
+        directory = _profiles_dir(self.project_root)
+        directory.mkdir(parents=True, exist_ok=True)
+        names = sorted(path.stem for path in directory.glob("*.json"))
+        if "default" not in names:
+            names.insert(0, "default")
+        self.profile_combo["values"] = names
+
+    def _load_selected_profile(self) -> None:
+        path = _profile_path(self.project_root, self.profile_name_var.get())
+        if path.exists():
+            profile = load_browser_profile(path)
         else:
-            self.timer_region_var.set(self._format_rect(config.timer_region))
-            self.page_region_var.set(self._format_rect(config.normalized_page_change_region()))
-            self.debug_var.set(config.debug_save_preprocessed)
-            if config.tesseract_cmd:
-                self.tesseract_var.set(config.tesseract_cmd)
-            self.ocr_backend_var.set(config.ocr_backend)
-            self.enable_log_var.set(config.enable_log)
-            targets = sorted(config.auto_click_buttons, key=lambda target: target.order)
+            profile = BrowserProfile(name=self.profile_name_var.get().strip() or "default")
+            save_browser_profile(self.project_root, profile)
+            self._load_profile_names()
+        self._apply_profile(profile)
+        self._log(f"Đã tải profile: {profile.name}", "ok")
 
+    def _load_browser_state_url(self) -> str | None:
+        path = self.logs_dir / "browser-state.json"
+        if not path.exists():
+            return None
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        url = str(raw.get("last_url", "")).strip()
+        return url or None
+
+    def _load_latest_catalog(self) -> None:
+        path = self.logs_dir / "catalog" / "latest.json"
+        if not path.exists():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            catalog = catalog_from_dict(raw)
+        except Exception as exc:
+            self._log(f"[CATALOG WARNING] Không nạp được catalog cũ: {exc}", "warn")
+            return
+        self._render_catalog(catalog)
+        self._log(f"Đã nạp lại catalog cũ: {path}", "ok")
+
+    def _auto_start_browser(self) -> None:
+        if self.browser_controller is not None and not self.browser_controller.stop_requested:
+            return
+        last_url = self._load_browser_state_url()
+        if last_url:
+            self.url_var.set(last_url)
+            self._log(f"Đã nạp lại trang cuối cùng: {last_url}", "ok")
+        self._toggle_browser_running()
+
+    def _save_profile(self) -> None:
+        path = save_browser_profile(self.project_root, self._current_profile())
+        self._load_profile_names()
+        self._log(f"Đã lưu cấu hình: {path}", "ok")
+
+    def _export_profile(self) -> None:
+        self._save_profile()
+        source = _profile_path(self.project_root, self.profile_name_var.get())
+        target = filedialog.asksaveasfilename(
+            title="Xuất cấu hình",
+            defaultextension=".json",
+            filetypes=(("JSON", "*.json"), ("Tất cả", "*.*")),
+            initialfile=source.name,
+        )
+        if not target:
+            return
+        Path(target).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        self._log(f"Đã xuất cấu hình: {target}", "ok")
+
+    def _import_profile(self) -> None:
+        source = filedialog.askopenfilename(title="Nhập cấu hình", filetypes=(("JSON", "*.json"), ("Tất cả", "*.*")))
+        if not source:
+            return
+        profile = load_browser_profile(Path(source))
+        save_browser_profile(self.project_root, profile)
+        self._load_profile_names()
+        self._apply_profile(profile)
+        self._log(f"Đã nhập profile: {profile.name}", "ok")
+
+    def _refresh_targets(self) -> None:
         self.targets_tree.delete(*self.targets_tree.get_children())
-        for index, target in enumerate(targets):
+        for index, target in enumerate(sorted(self.targets, key=lambda item: item.order)):
+            trigger_text = "Đếm về 0" if target.trigger == "timer_zero" else "Định kỳ"
             self.targets_tree.insert(
                 "",
                 tk.END,
@@ -318,281 +449,197 @@ class AutoNextGui(tk.Tk):
                 values=(
                     target.order,
                     target.name,
-                    target.trigger,
+                    trigger_text,
                     target.point.x,
                     target.point.y,
-                    "Yes" if target.enabled else "No",
+                    "Có" if target.enabled else "Không",
                     f"{target.delay_after_seconds:.1f}s",
                 ),
             )
 
-    def _format_rect(self, rect: Rect) -> str:
-        return f"left={rect.left}, top={rect.top}, width={rect.width}, height={rect.height}"
-
-    def _log(self, message: str) -> None:
-        self.log_text.insert(tk.END, message + "\n")
+    def _log(self, message: str, tag: str | None = None) -> None:
+        if not self.show_log_var.get() and tag not in {"error", "warn"}:
+            return
+        if tag is None:
+            upper = message.upper()
+            if "ERROR" in upper or "LỖI" in upper or "LOI" in upper:
+                tag = "error"
+            elif "WARNING" in upper or "CẢNH BÁO" in upper:
+                tag = "warn"
+            elif "CLICK" in upper:
+                tag = "click"
+            elif "RUNNING" in upper or "OK" in upper:
+                tag = "ok"
+        self.log_text.insert(tk.END, message + "\n", tag)
         self.log_text.see(tk.END)
-        if "RUNNING" in message:
-            self.status_var.set("RUNNING")
-        elif "PAUSED" in message:
-            self.status_var.set("PAUSED")
+        upper = message.upper()
+        if "RUNNING" in upper or "ĐANG CHẠY" in upper:
+            self.status_var.set("ĐANG CHẠY")
+        elif "PAUSED" in upper or "TẠM DỪNG" in upper:
+            self.status_var.set("TẠM DỪNG")
 
     def _thread_log(self, message: str) -> None:
         self.after(0, lambda: self._log(message))
 
-    def _capture_mouse_after_delay(self, label: str) -> Point:
+    def _select_point(self, title: str) -> Point:
         self.withdraw()
-        selector = PointSelector(self, label)
+        selector = PointSelector(self, title)
         self.wait_window(selector)
         self.deiconify()
         self.lift()
         if selector.result is None:
-            raise ValueError("Da huy chon toa do nut.")
+            raise ValueError("Đã hủy chọn tọa độ.")
         return selector.result
-
-    def _select_rect(self, title: str) -> Rect:
-        self.withdraw()
-        selector = RegionSelector(self, title)
-        self.wait_window(selector)
-        self.deiconify()
-        self.lift()
-        if selector.result is None:
-            raise ValueError("Da huy chon vung.")
-        selector.result.validate(title)
-        return selector.result
-
-    def _ensure_config(self, timer_region: Rect | None = None) -> AppConfig:
-        if self.config_data is not None:
-            return self.config_data
-        if timer_region is None:
-            raise ValueError("Can chon vung theo doi thoi gian truoc.")
-        self.config_data = AppConfig(timer_region=timer_region)
-        return self.config_data
-
-    def _select_timer_region(self) -> None:
-        try:
-            rect = self._select_rect("Vung bo dem 3 vong tron")
-            config = self._ensure_config(rect)
-            config.timer_region = rect
-            if config.page_change_region is None:
-                config.page_change_region = rect
-            preview = capture_region(rect)
-            save_image(self.logs_dir / "gui-timer-region.png", preview)
-            self._save_current_config()
-            self._log(f"Da chon vung theo doi thoi gian: {self._format_rect(rect)}")
-        except Exception as exc:
-            messagebox.showerror("Loi chon vung", str(exc))
-
-    def _test_ocr(self) -> None:
-        try:
-            config = self._ensure_config()
-            if self.tesseract_var.get().strip():
-                pytesseract.pytesseract.tesseract_cmd = self.tesseract_var.get().strip()
-            image = capture_region(config.timer_region)
-            save_image(self.logs_dir / "gui-test-ocr-region.png", image)
-            full = capture_virtual_screen_pil()
-            crop_box = region_to_virtual_image_crop_box(
-                config.timer_region,
-                (full.width, full.height),
-                virtual_screen_bounds(),
-            )
-            self._log(
-                f"[TEST OCR] region={self._format_rect(config.timer_region)}, "
-                f"virtual_image={full.width}x{full.height}, crop_box={crop_box}"
-            )
-            value = read_timer(
-                image,
-                whitelist=config.ocr_digit_whitelist,
-                debug_dir=self.logs_dir / "debug",
-                save_debug=True,
-                backend=self.ocr_backend_var.get(),
-            )
-            self._log(f"[TEST OCR] {value}")
-            messagebox.showinfo("Test OCR", f"Doc duoc: {value}")
-        except TimerReadError as exc:
-            self._log(f"[TEST OCR ERROR] {exc}")
-            messagebox.showerror("Test OCR loi", f"OCR loi: {exc}\nDa luu anh vao logs.")
-        except Exception as exc:
-            messagebox.showerror("Test OCR loi", str(exc))
-
-    def _select_page_change_region(self) -> None:
-        try:
-            config = self._ensure_config()
-            config.page_change_region = self._select_rect("Vung xac nhan doi trang")
-            self._save_current_config()
-            self._log(f"Da chon vung xac nhan doi trang: {self._format_rect(config.page_change_region)}")
-        except Exception as exc:
-            messagebox.showerror("Loi chon vung", str(exc))
 
     def _add_click_target(self) -> None:
         try:
-            config = self._ensure_config()
-            name = simpledialog.askstring("Tao nut auto-click", "Ten nut:", initialvalue="Trang sau", parent=self)
+            name = simpledialog.askstring("Thêm nút autoclick", "Tên nút:", initialvalue="Giữ phiên", parent=self)
             if not name:
                 return
-            default_order = len(config.auto_click_buttons) + 1
-            order = simpledialog.askinteger("Thu tu click", "Thu tu click:", initialvalue=default_order, minvalue=1, parent=self)
-            if order is None:
-                return
-            trigger = simpledialog.askstring(
-                "Event trigger",
-                "Trigger hien ho tro: timer_zero",
-                initialvalue="timer_zero",
+            trigger_choice = simpledialog.askstring(
+                "Sự kiện",
+                "Nhập periodic để click định kỳ, hoặc timer_zero để click khi timer về 0:",
+                initialvalue="periodic",
                 parent=self,
             )
-            if not trigger:
+            if not trigger_choice:
                 return
-            point = self._capture_mouse_after_delay(f"tam nut '{name}'")
-            target = ClickTarget(name=name, point=point, order=order, trigger=trigger.strip())
+            trigger = trigger_choice.strip()
+            if trigger not in {"periodic", "timer_zero"}:
+                messagebox.showerror("Sự kiện không hợp lệ", "Chỉ hỗ trợ periodic hoặc timer_zero.")
+                return
+            default_seconds = 60.0 if trigger == "periodic" else 0.2
+            seconds = simpledialog.askfloat(
+                "Thời gian autoclick",
+                "Với periodic: số giây giữa mỗi lần click. Với timer_zero: số giây đợi sau click.",
+                initialvalue=default_seconds,
+                minvalue=0.0,
+                parent=self,
+            )
+            if seconds is None:
+                return
+            point = self._select_point(f"Chọn tọa độ cho {name}")
+            target = ClickTarget(
+                name=name,
+                point=point,
+                order=len(self.targets) + 1,
+                trigger=trigger,
+                enabled=True,
+                delay_after_seconds=float(seconds),
+            )
             target.validate()
-            config.auto_click_buttons.append(target)
+            self.targets.append(target)
             self._normalize_orders()
-            self._save_current_config()
-            self._log(f"Da tao nut auto-click: {name} tai ({point.x}, {point.y}).")
+            self._save_profile()
+            self._log(f"Đã thêm nút {name} tại ({point.x}, {point.y}).", "ok")
         except Exception as exc:
-            messagebox.showerror("Loi tao nut", str(exc))
+            messagebox.showerror("Lỗi thêm nút", str(exc))
 
     def _selected_target_index(self) -> int | None:
         selection = self.targets_tree.selection()
         if not selection:
-            messagebox.showwarning("Chua chon nut", "Hay chon mot nut auto-click trong danh sach.")
+            messagebox.showwarning("Chưa chọn nút", "Hãy chọn một nút trong danh sách.")
             return None
         return int(selection[0])
 
     def _edit_selected_target(self) -> None:
+        index = self._selected_target_index()
+        if index is None:
+            return
         try:
-            config = self._ensure_config()
-            index = self._selected_target_index()
-            if index is None:
-                return
-            targets = sorted(config.auto_click_buttons, key=lambda target: target.order)
-            target = targets[index]
-            name = simpledialog.askstring("Sua nut", "Ten nut:", initialvalue=target.name, parent=self)
+            target = sorted(self.targets, key=lambda item: item.order)[index]
+            name = simpledialog.askstring("Sửa nút", "Tên nút:", initialvalue=target.name, parent=self)
             if not name:
                 return
-            order = simpledialog.askinteger("Sua nut", "Thu tu click:", initialvalue=target.order, minvalue=1, parent=self)
-            if order is None:
-                return
-            trigger = simpledialog.askstring("Sua nut", "Event trigger:", initialvalue=target.trigger, parent=self)
-            if not trigger:
-                return
-            delay = simpledialog.askfloat(
-                "Sua nut",
-                "Delay sau click (giay):",
+            seconds = simpledialog.askfloat(
+                "Sửa thời gian",
+                "Số giây chu kỳ/đợi:",
                 initialvalue=target.delay_after_seconds,
                 minvalue=0.0,
                 parent=self,
             )
-            if delay is None:
+            if seconds is None:
                 return
-            if messagebox.askyesno("Cap nhat toa do", "Chon lai toa do nut nay?"):
-                target.point = self._capture_mouse_after_delay(f"tam nut '{name}'")
+            if messagebox.askyesno("Tọa độ", "Chọn lại tọa độ nút này?"):
+                target.point = self._select_point(f"Chọn tọa độ cho {name}")
             target.name = name
-            target.order = order
-            target.trigger = trigger.strip()
-            target.delay_after_seconds = delay
+            target.delay_after_seconds = float(seconds)
             target.validate()
-            self._normalize_orders()
-            self._save_current_config()
-            self._log(f"Da sua nut auto-click: {name} tai ({target.point.x}, {target.point.y}).")
+            self._save_profile()
+            self._refresh_targets()
         except Exception as exc:
-            messagebox.showerror("Loi sua nut", str(exc))
+            messagebox.showerror("Lỗi sửa nút", str(exc))
 
     def _delete_selected_target(self) -> None:
-        config = self.config_data
-        if config is None:
-            return
         index = self._selected_target_index()
         if index is None:
             return
-        targets = sorted(config.auto_click_buttons, key=lambda target: target.order)
+        targets = sorted(self.targets, key=lambda item: item.order)
         target = targets[index]
-        if not messagebox.askyesno("Xoa nut", f"Xoa nut '{target.name}'?"):
+        if not messagebox.askyesno("Xóa nút", f"Xóa nút '{target.name}'?"):
             return
-        config.auto_click_buttons.remove(target)
+        self.targets.remove(target)
         self._normalize_orders()
-        self._save_current_config()
-        self._log(f"Da xoa nut auto-click: {target.name}.")
+        self._save_profile()
+        self._log(f"Đã xóa nút {target.name}.", "ok")
 
     def _move_selected_target(self, direction: int) -> None:
-        config = self.config_data
-        if config is None:
-            return
         index = self._selected_target_index()
         if index is None:
             return
-        targets = sorted(config.auto_click_buttons, key=lambda target: target.order)
+        targets = sorted(self.targets, key=lambda item: item.order)
         swap_index = index + direction
         if swap_index < 0 or swap_index >= len(targets):
             return
         targets[index].order, targets[swap_index].order = targets[swap_index].order, targets[index].order
         self._normalize_orders()
-        self._save_current_config()
+        self._save_profile()
+
+    def _normalize_orders(self) -> None:
+        for order, target in enumerate(sorted(self.targets, key=lambda item: item.order), start=1):
+            target.order = order
+        self._refresh_targets()
 
     def _test_selected_target(self) -> None:
-        config = self.config_data
-        if config is None:
-            return
         index = self._selected_target_index()
         if index is None:
             return
-        targets = sorted(config.auto_click_buttons, key=lambda target: target.order)
-        self._test_click_targets([targets[index]])
+        target = sorted(self.targets, key=lambda item: item.order)[index]
+        self._test_click_targets([target])
 
     def _test_all_targets(self) -> None:
-        config = self.config_data
-        if config is None:
-            return
-        targets = [
-            target
-            for target in sorted(config.auto_click_buttons, key=lambda item: item.order)
-            if target.enabled
-        ]
+        targets = [target for target in sorted(self.targets, key=lambda item: item.order) if target.enabled]
         if not targets:
-            messagebox.showwarning("Khong co nut", "Khong co nut auto-click nao dang bat.")
+            messagebox.showwarning("Không có nút", "Không có nút autoclick nào đang bật.")
             return
         self._test_click_targets(targets)
 
     def _test_click_targets(self, targets: list[ClickTarget]) -> None:
-        names = ", ".join(f"{target.order}:{target.name}" for target in targets)
-        dry_run = bool(self.dry_run_var.get())
-        if dry_run:
+        if self.dry_run_var.get():
             for target in targets:
-                self._log(
-                    f"[TEST CLICK DRY-RUN] {target.order}:{target.name} tai ({target.point.x}, {target.point.y})"
-                )
+                self._log(f"[TEST CLICK - CHẠY THỬ] {target.order}:{target.name} tại ({target.point.x}, {target.point.y})", "click")
             return
-
-        if not messagebox.askyesno("Test auto-click", f"Click that cac nut sau?\n{names}"):
+        names = ", ".join(f"{target.order}:{target.name}" for target in targets)
+        if not messagebox.askyesno("Test autoclick", f"Click các nút sau?\n{names}"):
             return
-
         self.withdraw()
-        thread = threading.Thread(target=self._perform_test_clicks, args=(targets,), daemon=True)
-        thread.start()
+        threading.Thread(target=self._perform_test_clicks, args=(targets,), daemon=True).start()
 
     def _perform_test_clicks(self, targets: list[ClickTarget]) -> None:
         try:
-            time.sleep(0.5)
+            time.sleep(0.4)
             for target in targets:
-                click_point = logical_point_to_virtual_image_point(target.point)
+                point = logical_point_to_virtual_image_point(target.point)
                 self._thread_log(
-                    f"[TEST CLICK] Dang click {target.order}:{target.name} logical=({target.point.x}, {target.point.y}) physical=({click_point.x}, {click_point.y})"
+                    f"[TEST CLICK] {target.order}:{target.name} logical=({target.point.x}, {target.point.y}) physical=({point.x}, {point.y})"
                 )
-                pyautogui.moveTo(click_point.x, click_point.y, duration=0.15)
-                time.sleep(0.15)
-                pyautogui.mouseDown()
-                time.sleep(0.08)
-                pyautogui.mouseUp()
-                position = pyautogui.position()
-                self._thread_log(
-                    f"[TEST CLICK] Da click {target.order}:{target.name}; chuot hien tai ({int(position.x)}, {int(position.y)})"
-                )
-                if target.delay_after_seconds > 0:
-                    time.sleep(target.delay_after_seconds)
+                pyautogui.moveTo(point.x, point.y, duration=0.12)
+                pyautogui.click()
+                time.sleep(max(0.1, min(2.0, target.delay_after_seconds)))
         except pyautogui.FailSafeException:
-            self._thread_log("PyAutoGUI fail-safe: chuot da vao goc tren ben trai. Dung test click.")
+            self._thread_log("PyAutoGUI fail-safe: chuột đã vào góc trên bên trái, đã dừng test click.")
         except Exception as exc:
-            self._thread_log(f"[TEST CLICK ERROR] {exc}")
+            self._thread_log(f"[LỖI TEST CLICK] {exc}")
         finally:
             self.after(0, self._restore_after_test_click)
 
@@ -600,51 +647,109 @@ class AutoNextGui(tk.Tk):
         self.deiconify()
         self.lift()
 
-    def _normalize_orders(self) -> None:
-        if self.config_data is None:
+    def _request_catalog_scan(self) -> None:
+        if self.browser_controller is None or self.browser_controller.stop_requested:
+            messagebox.showinfo("Chưa chạy", "Hãy bấm Bắt đầu trước, đăng nhập nếu cần, rồi quét khóa học.")
             return
-        for order, target in enumerate(sorted(self.config_data.auto_click_buttons, key=lambda item: item.order), start=1):
-            target.order = order
+        self.browser_controller.request_catalog_scan()
+        self._log("Đã yêu cầu quét danh sách khóa học.", "ok")
 
-    def _save_current_config(self) -> None:
-        if self.config_data is None:
+    def _request_open_next_lesson(self) -> None:
+        if self.browser_controller is None or self.browser_controller.stop_requested:
+            messagebox.showinfo("Chưa chạy", "Hãy bấm Bắt đầu trước, đăng nhập nếu cần, rồi mở bài cần học.")
             return
-        self.config_data.tesseract_cmd = self.tesseract_var.get().strip() or None
-        self.config_data.ocr_backend = self.ocr_backend_var.get()
-        self.config_data.enable_log = bool(self.enable_log_var.get())
-        self.config_data.debug_save_preprocessed = bool(self.debug_var.get())
-        save_config(self.config_data, self.config_path)
-        self._refresh_view()
+        self.browser_controller.request_open_next_lesson()
+        self._log("Đã yêu cầu mở bài/khóa chưa hoàn thành tiếp theo.", "ok")
 
-    def _toggle_running(self) -> None:
-        if self.controller is None or self.controller.stop_event.is_set():
-            if self.config_data is None:
-                messagebox.showwarning("Thieu cau hinh", "Hay chon vung theo doi thoi gian truoc.")
-                return
-            if not self.config_data.auto_click_buttons:
-                messagebox.showwarning("Thieu nut auto-click", "Hay tao it nhat mot nut auto-click.")
-                return
-            self._save_current_config()
-            if self.config_data.tesseract_cmd:
-                pytesseract.pytesseract.tesseract_cmd = self.config_data.tesseract_cmd
-            self.controller = AutoNextController(
-                self.config_data,
-                logs_dir=self.logs_dir,
-                debug=bool(self.debug_var.get()),
-                dry_run=bool(self.dry_run_var.get()),
-                status_callback=self._thread_log,
+    def _catalog_thread_update(self, catalog: CourseCatalog) -> None:
+        self.after(0, lambda: self._render_catalog(catalog))
+
+    def _render_catalog(self, catalog: CourseCatalog) -> None:
+        self.latest_catalog = catalog
+        self.catalog_tree.delete(*self.catalog_tree.get_children())
+        completed_courses = sum(1 for course in catalog.courses if course.completed)
+        today_text = format_duration(catalog.today_app_seconds)
+        limit_text = format_duration(catalog.daily_limit_seconds)
+        self.catalog_summary_var.set(
+            f"{catalog.learner_name or 'Người học'} - {len(catalog.courses)} khóa, {completed_courses} khóa xong, "
+            f"{catalog.completed_lessons}/{catalog.total_lessons} bài xong, "
+            f"hôm nay app ghi nhận {today_text}/{limit_text}."
+        )
+        for course_index, course in enumerate(catalog.courses, start=1):
+            course_id = f"course-{course_index}"
+            progress = f"{course.progress_percent}%" if course.progress_percent is not None else ""
+            status = "Hoàn thành" if course.completed else "Đang học"
+            time_text = ""
+            self.catalog_tree.insert(
+                "",
+                tk.END,
+                iid=course_id,
+                text=course.title,
+                values=(progress, time_text, status, course.url),
+                open=False,
             )
-            self.controller_thread = threading.Thread(target=self.controller.run_forever, daemon=True)
-            self.controller_thread.start()
+            for lesson_index, lesson in enumerate(course.lessons, start=1):
+                lesson_progress = f"{lesson.progress_percent}%" if lesson.progress_percent is not None else ""
+                lesson_status = "Xong" if lesson.completed else "Chưa xong"
+                self.catalog_tree.insert(
+                    course_id,
+                    tk.END,
+                    iid=f"{course_id}-lesson-{lesson_index}",
+                    text=lesson.title,
+                    values=(lesson_progress, "", lesson_status, lesson.url),
+                )
+
+    def _request_selector_check(self) -> None:
+        if self.browser_controller is None or self.browser_controller.stop_requested:
+            messagebox.showinfo("Chưa chạy", "Hãy bấm Bắt đầu trước, mở đúng trang học, rồi kiểm tra selector.")
+            return
+        self.browser_controller.request_selector_check()
+        self._log("Đã yêu cầu kiểm tra selector trên tab bài học.", "ok")
+
+    def _toggle_browser_running(self) -> None:
+        if self.browser_controller is None or self.browser_controller.stop_requested:
+            self._save_profile()
+            profile = self._current_profile()
+            url = profile.url if profile.auto_open_url else None
+            options = BrowserRunOptions(
+                url=url,
+                profile_dir=self.project_root / ".browser-profile",
+                logs_dir=self.logs_dir,
+                manual=not profile.auto_open_url,
+                headless=profile.headless,
+                dry_run=profile.dry_run,
+                debug=profile.debug,
+                poll_interval_seconds=profile.poll_interval_seconds,
+                next_button_selector=profile.next_button_selector,
+                next_button_text=profile.next_button_text,
+                enable_log=profile.show_log,
+                keep_awake=profile.keep_awake,
+                safe_dom_confirmation=profile.safe_dom_confirmation,
+                lesson_url_pattern=profile.lesson_url_pattern,
+                auto_click_buttons=tuple(profile.auto_click_buttons),
+                auto_open_next_course=profile.auto_open_next_course,
+                initial_catalog=self.latest_catalog,
+            )
+            self.browser_controller = BrowserAutoNextController(
+                options,
+                status_callback=self._thread_log,
+                catalog_callback=self._catalog_thread_update,
+            )
+            self.browser_thread = threading.Thread(target=self.browser_controller.run_forever, daemon=True)
+            self.browser_thread.start()
             time.sleep(0.2)
-            self.controller.set_running(True)
+            self.browser_controller.running = True
+            self.status_var.set("ĐANG CHẠY")
+            self._log("Đã khởi động chế độ trình duyệt.", "ok")
             return
 
-        self.controller.toggle_running()
+        self.browser_controller.running = not self.browser_controller.running
+        self.status_var.set("ĐANG CHẠY" if self.browser_controller.running else "TẠM DỪNG")
+        self._log("RUNNING" if self.browser_controller.running else "PAUSED", "ok")
 
     def _on_close(self) -> None:
-        if self.controller is not None:
-            self.controller.stop()
+        if self.browser_controller is not None:
+            self.browser_controller.stop_requested = True
         self.destroy()
 
 
@@ -658,7 +763,7 @@ def run_gui(
 ) -> None:
     enable_windows_dpi_awareness()
     pyautogui.FAILSAFE = True
-    logging.info("Starting GUI")
+    logging.info("Starting browser-only GUI")
     app = AutoNextGui(
         config_path=config_path,
         logs_dir=logs_dir,

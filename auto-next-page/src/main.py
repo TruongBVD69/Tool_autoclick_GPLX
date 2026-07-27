@@ -7,13 +7,14 @@ from pathlib import Path
 import pytesseract
 
 from calibration import run_calibration
+from browser_controller import BrowserAutoNextController, BrowserRunOptions
 from config import DEFAULT_CONFIG_PATH, config_exists, load_config, save_config
 from controller import AutoNextController
-from gui_app import run_gui
+from runtime_paths import app_root
 from screen_capture import enable_windows_dpi_awareness
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = app_root()
 LOGS_DIR = PROJECT_ROOT / "logs"
 
 
@@ -26,6 +27,33 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--debug", action="store_true", help="Luu anh da tien xu ly va log chi tiet.")
     parser.add_argument("--dry-run", action="store_true", help="Nhan dang binh thuong nhung khong click.")
     parser.add_argument("--cli", action="store_true", help="Chay che do terminal cu, khong mo GUI.")
+    parser.add_argument(
+        "--mode",
+        choices=("screen", "browser"),
+        default="screen",
+        help="screen: OCR man hinh; browser: Playwright doc DOM va click locator.",
+    )
+    parser.add_argument("--url", type=str, default=None, help="URL trang hoc khi dung --mode browser.")
+    parser.add_argument(
+        "--manual",
+        action="store_true",
+        help="Browser mode: mo Chromium de ban tu vao trang hoc, khong can truyen --url.",
+    )
+    parser.add_argument(
+        "--browser-profile-dir",
+        type=Path,
+        default=PROJECT_ROOT / ".browser-profile",
+        help="Thu muc profile Chromium rieng cho --mode browser.",
+    )
+    parser.add_argument("--headless", action="store_true", help="Chay browser an cua Playwright neu trang hoc ho tro.")
+    parser.add_argument(
+        "--next-button-selector",
+        type=str,
+        default="#next-slide-button",
+        help="CSS selector nut chuyen trang trong browser mode.",
+    )
+    parser.add_argument("--next-button-text", type=str, default="Trang sau", help="Text nut chuyen trang trong browser mode.")
+    parser.add_argument("--poll-interval", type=float, default=0.5, help="Chu ky kiem tra timer, tinh bang giay.")
     parser.add_argument("--tesseract-cmd", type=str, default=None, help="Duong dan tesseract.exe neu chua co trong PATH.")
     return parser.parse_args()
 
@@ -41,12 +69,51 @@ def setup_logging(debug: bool) -> None:
     )
 
 
+def configure_tesseract(tesseract_cmd: str | None) -> str | None:
+    if tesseract_cmd:
+        pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
+        return tesseract_cmd
+
+    common_path = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+    if common_path.exists():
+        detected = str(common_path)
+        pytesseract.pytesseract.tesseract_cmd = detected
+        return detected
+    return None
+
+
 def main() -> int:
     args = parse_args()
     setup_logging(args.debug)
     enable_windows_dpi_awareness()
 
+    if args.mode == "browser":
+        if not args.url and not args.manual:
+            raise SystemExit("Can truyen --url hoac --manual khi dung --mode browser.")
+        options = BrowserRunOptions(
+            url=args.url,
+            profile_dir=args.browser_profile_dir,
+            logs_dir=LOGS_DIR,
+            manual=args.manual,
+            headless=args.headless,
+            dry_run=args.dry_run,
+            debug=args.debug,
+            poll_interval_seconds=args.poll_interval,
+            next_button_selector=args.next_button_selector,
+            next_button_text=args.next_button_text,
+        )
+        print("Mode: browser/Playwright")
+        print(f"URL: {options.url or '(manual)'}")
+        print(f"Profile: {options.profile_dir}")
+        print(f"Manual: {'ON' if args.manual else 'OFF'}")
+        print(f"Headless: {'ON' if options.headless else 'OFF'}")
+        print(f"Dry-run: {'ON' if args.dry_run else 'OFF'}")
+        BrowserAutoNextController(options).run_forever()
+        return 0
+
     if not args.cli and not args.calibrate:
+        from gui_app import run_gui
+
         run_gui(
             config_path=args.config,
             logs_dir=LOGS_DIR,
@@ -61,12 +128,10 @@ def main() -> int:
     else:
         config = load_config(args.config)
 
-    if args.tesseract_cmd:
-        config.tesseract_cmd = args.tesseract_cmd
+    configured_tesseract = configure_tesseract(args.tesseract_cmd or config.tesseract_cmd)
+    if configured_tesseract:
+        config.tesseract_cmd = configured_tesseract
         save_config(config, args.config)
-
-    if config.tesseract_cmd:
-        pytesseract.pytesseract.tesseract_cmd = config.tesseract_cmd
 
     print(f"Config: {args.config}")
     print(f"Logs: {LOGS_DIR}")
