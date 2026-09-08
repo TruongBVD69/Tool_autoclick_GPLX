@@ -4,7 +4,7 @@ import json
 import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 
@@ -144,6 +144,95 @@ def load_today_app_seconds(history_path: Path, *, today: date | None = None) -> 
     return total
 
 
+DEFAULT_DAILY_LIMIT_SECONDS: int = 10 * 3600
+
+
+def get_daily_study_file(logs_dir: Path) -> Path:
+    return logs_dir / "daily-study.json"
+
+
+def _read_daily_study_raw(logs_dir: Path) -> dict[str, object]:
+    path = get_daily_study_file(logs_dir)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_daily_study_raw(logs_dir: Path, data: dict[str, object]) -> None:
+    try:
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        path = get_daily_study_file(logs_dir)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def get_today_study_seconds(logs_dir: Path, *, today: date | None = None) -> int:
+    current = (today or date.today()).isoformat()
+    raw = _read_daily_study_raw(logs_dir)
+    if not raw:
+        return 0
+    stored_date = str(raw.get("date", ""))
+    if stored_date != current:
+        if stored_date and "today_seconds" in raw:
+            history = raw.get("history", {})
+            if not isinstance(history, dict):
+                history = {}
+            history[stored_date] = int(raw.get("today_seconds", 0))
+            raw["history"] = history
+        raw["date"] = current
+        raw["today_seconds"] = 0
+        raw["last_updated"] = datetime.now().isoformat(timespec="seconds")
+        _write_daily_study_raw(logs_dir, raw)
+        return 0
+    return max(0, int(raw.get("today_seconds", 0)))
+
+
+def add_today_study_seconds(logs_dir: Path, seconds: int, *, today: date | None = None) -> int:
+    if seconds <= 0:
+        return get_today_study_seconds(logs_dir, today=today)
+    current = (today or date.today()).isoformat()
+    raw = _read_daily_study_raw(logs_dir)
+    stored_date = str(raw.get("date", ""))
+    history = raw.get("history", {})
+    if not isinstance(history, dict):
+        history = {}
+
+    if stored_date != current:
+        if stored_date and "today_seconds" in raw:
+            history[stored_date] = int(raw.get("today_seconds", 0))
+        today_seconds = seconds
+    else:
+        today_seconds = max(0, int(raw.get("today_seconds", 0))) + seconds
+
+    raw["date"] = current
+    raw["today_seconds"] = today_seconds
+    raw["daily_limit_seconds"] = int(raw.get("daily_limit_seconds", DEFAULT_DAILY_LIMIT_SECONDS))
+    raw["last_updated"] = datetime.now().isoformat(timespec="seconds")
+    raw["history"] = history
+    _write_daily_study_raw(logs_dir, raw)
+    return today_seconds
+
+
+def reset_today_study_seconds(logs_dir: Path, *, today: date | None = None) -> int:
+    current = (today or date.today()).isoformat()
+    raw = _read_daily_study_raw(logs_dir)
+    history = raw.get("history", {})
+    if not isinstance(history, dict):
+        history = {}
+    raw["date"] = current
+    raw["today_seconds"] = 0
+    raw["daily_limit_seconds"] = int(raw.get("daily_limit_seconds", DEFAULT_DAILY_LIMIT_SECONDS))
+    raw["last_updated"] = datetime.now().isoformat(timespec="seconds")
+    raw["history"] = history
+    _write_daily_study_raw(logs_dir, raw)
+    return 0
+
+
 def catalog_to_dict(catalog: CourseCatalog) -> dict[str, object]:
     return asdict(catalog)
 
@@ -176,11 +265,16 @@ def catalog_from_dict(raw: dict[str, object]) -> CourseCatalog:
                 lessons=lessons,
             )
         )
+    scanned_at = str(raw.get("scanned_at", ""))
+    today_seconds = int(raw.get("today_app_seconds", 0))
+    if scanned_at and not scanned_at.startswith(date.today().isoformat()):
+        today_seconds = 0
+
     return CourseCatalog(
-        scanned_at=str(raw.get("scanned_at", "")),
+        scanned_at=scanned_at,
         source_url=str(raw.get("source_url", "")),
         learner_name=str(raw.get("learner_name", "")),
         courses=courses,
-        today_app_seconds=int(raw.get("today_app_seconds", 0)),
+        today_app_seconds=today_seconds,
         daily_limit_seconds=int(raw.get("daily_limit_seconds", 10 * 3600)),
     )

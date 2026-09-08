@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 import threading
 import time
 import tkinter as tk
@@ -14,7 +15,14 @@ from PIL import ImageTk
 
 from browser_controller import BrowserAutoNextController, BrowserRunOptions
 from config import ClickTarget, Point
-from course_catalog import CourseCatalog, catalog_from_dict, format_duration
+from course_catalog import (
+    DEFAULT_DAILY_LIMIT_SECONDS,
+    CourseCatalog,
+    catalog_from_dict,
+    format_duration,
+    get_today_study_seconds,
+    reset_today_study_seconds,
+)
 from runtime_paths import app_root
 from screen_capture import (
     capture_virtual_screen_pil,
@@ -149,8 +157,8 @@ class AutoNextGui(tk.Tk):
     ) -> None:
         super().__init__()
         self.title("Tự động sang trang")
-        self.geometry("980x680")
-        self.minsize(900, 620)
+        self.geometry("1000x700")
+        self.minsize(920, 580)
 
         self.project_root = app_root()
         self.logs_dir = logs_dir
@@ -173,6 +181,9 @@ class AutoNextGui(tk.Tk):
         self.auto_next_course_var = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="TẠM DỪNG")
         self.catalog_summary_var = tk.StringVar(value="Chưa quét khóa học.")
+        self.daily_limit_seconds = DEFAULT_DAILY_LIMIT_SECONDS
+        self.total_learned_var = tk.StringVar(value="Tổng giờ đã học được: 0 phút")
+        self.today_learned_var = tk.StringVar(value=f"Đã học hôm nay: 0 phút / {format_duration(self.daily_limit_seconds)}")
 
         self.targets: list[ClickTarget] = []
         self.latest_catalog: CourseCatalog | None = None
@@ -181,8 +192,10 @@ class AutoNextGui(tk.Tk):
         self._load_profile_names()
         self._load_selected_profile()
         self._load_latest_catalog()
+        self._refresh_daily_study_display()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(600, self._auto_start_browser)
+        self.after(2000, self._periodic_study_time_refresh)
 
     def _build_ui(self) -> None:
         root = ttk.Frame(self, padding=12)
@@ -247,16 +260,56 @@ class AutoNextGui(tk.Tk):
         ttk.Button(action_frame, text="Ẩn xuống nền", command=self.iconify).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Button(action_frame, text="Thoát an toàn", command=self._on_close).pack(side=tk.RIGHT)
 
-        catalog_frame = ttk.LabelFrame(root, text="Khóa học và bài học", padding=10)
-        catalog_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
-        catalog_frame.columnconfigure(0, weight=1)
-        catalog_frame.rowconfigure(1, weight=1)
-        ttk.Label(catalog_frame, textvariable=self.catalog_summary_var).grid(row=0, column=0, sticky="w", pady=(0, 6))
+        # Khung nhật ký trạng thái: Ghim ở cạnh đáy (side=tk.BOTTOM) để luôn hiển thị và không bao giờ bị che khuất
+        log_frame = ttk.LabelFrame(root, text="Trạng thái", padding=6)
+        log_frame.pack(side=tk.BOTTOM, fill=tk.X, expand=False, pady=(4, 0))
+        log_container = ttk.Frame(log_frame)
+        log_container.pack(fill=tk.BOTH, expand=True)
+        self.log_text = tk.Text(log_container, height=5, wrap=tk.WORD)
+        self.log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        log_scrollbar = ttk.Scrollbar(log_container, orient=tk.VERTICAL, command=self.log_text.yview)
+        log_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.log_text.configure(yscrollcommand=log_scrollbar.set)
+        self.log_text.tag_configure("ok", foreground="#147d33")
+        self.log_text.tag_configure("warn", foreground="#9a6700")
+        self.log_text.tag_configure("error", foreground="#cf222e")
+        self.log_text.tag_configure("click", foreground="#0969da")
+
+        notebook = ttk.Notebook(root)
+        notebook.pack(fill=tk.BOTH, expand=True, pady=(0, 4))
+
+        # Tab 1: Khóa học và bài học
+        catalog_tab = ttk.Frame(notebook, padding=8)
+        notebook.add(catalog_tab, text="Khóa học & Bài học")
+        catalog_tab.columnconfigure(0, weight=1)
+        catalog_tab.rowconfigure(2, weight=1)
+
+        stats_frame = ttk.Frame(catalog_tab)
+        stats_frame.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(
+            stats_frame,
+            textvariable=self.total_learned_var,
+            font=("Segoe UI", 10, "bold"),
+            foreground="#0b5ed7",
+        ).pack(side=tk.LEFT, padx=(0, 16))
+        ttk.Label(
+            stats_frame,
+            textvariable=self.today_learned_var,
+            font=("Segoe UI", 10, "bold"),
+            foreground="#198754",
+        ).pack(side=tk.LEFT, padx=(0, 16))
+        ttk.Button(
+            stats_frame,
+            text="Reset giờ hôm nay",
+            command=self._on_reset_today_click,
+        ).pack(side=tk.LEFT)
+
+        ttk.Label(catalog_tab, textvariable=self.catalog_summary_var).grid(row=1, column=0, sticky="w", pady=(0, 6))
         self.catalog_tree = ttk.Treeview(
-            catalog_frame,
+            catalog_tab,
             columns=("progress", "time", "status", "url"),
             show="tree headings",
-            height=8,
+            height=7,
         )
         self.catalog_tree.heading("#0", text="Tên khóa / bài")
         self.catalog_tree.heading("progress", text="Tiến trình")
@@ -268,18 +321,19 @@ class AutoNextGui(tk.Tk):
         self.catalog_tree.column("time", width=120, anchor=tk.CENTER)
         self.catalog_tree.column("status", width=110, anchor=tk.CENTER)
         self.catalog_tree.column("url", width=260)
-        self.catalog_tree.grid(row=1, column=0, sticky="nsew")
-        catalog_scrollbar = ttk.Scrollbar(catalog_frame, orient=tk.VERTICAL, command=self.catalog_tree.yview)
-        catalog_scrollbar.grid(row=1, column=1, sticky="ns")
+        self.catalog_tree.grid(row=2, column=0, sticky="nsew")
+        catalog_scrollbar = ttk.Scrollbar(catalog_tab, orient=tk.VERTICAL, command=self.catalog_tree.yview)
+        catalog_scrollbar.grid(row=2, column=1, sticky="ns")
         self.catalog_tree.configure(yscrollcommand=catalog_scrollbar.set)
 
-        buttons_frame = ttk.LabelFrame(root, text="Nút autoclick tọa độ", padding=10)
-        buttons_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
-        buttons_frame.columnconfigure(0, weight=1)
-        buttons_frame.rowconfigure(0, weight=1)
+        # Tab 2: Nút autoclick tọa độ
+        buttons_tab = ttk.Frame(notebook, padding=8)
+        notebook.add(buttons_tab, text="Nút autoclick tọa độ")
+        buttons_tab.columnconfigure(0, weight=1)
+        buttons_tab.rowconfigure(0, weight=1)
 
         self.targets_tree = ttk.Treeview(
-            buttons_frame,
+            buttons_tab,
             columns=("order", "name", "trigger", "x", "y", "enabled", "interval"),
             show="headings",
             height=6,
@@ -297,11 +351,11 @@ class AutoNextGui(tk.Tk):
             self.targets_tree.heading(column, text=label)
             self.targets_tree.column(column, width=width, anchor=tk.CENTER if column != "name" else tk.W)
         self.targets_tree.grid(row=0, column=0, sticky="nsew")
-        scrollbar = ttk.Scrollbar(buttons_frame, orient=tk.VERTICAL, command=self.targets_tree.yview)
+        scrollbar = ttk.Scrollbar(buttons_tab, orient=tk.VERTICAL, command=self.targets_tree.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
         self.targets_tree.configure(yscrollcommand=scrollbar.set)
 
-        target_actions = ttk.Frame(buttons_frame)
+        target_actions = ttk.Frame(buttons_tab)
         target_actions.grid(row=1, column=0, sticky="w", pady=(8, 0))
         ttk.Button(target_actions, text="Thêm nút", command=self._add_click_target).pack(side=tk.LEFT)
         ttk.Button(target_actions, text="Sửa nút", command=self._edit_selected_target).pack(side=tk.LEFT, padx=(8, 0))
@@ -310,15 +364,6 @@ class AutoNextGui(tk.Tk):
         ttk.Button(target_actions, text="Xuống", command=lambda: self._move_selected_target(1)).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Button(target_actions, text="Test nút", command=self._test_selected_target).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Button(target_actions, text="Test tất cả", command=self._test_all_targets).pack(side=tk.LEFT, padx=(8, 0))
-
-        log_frame = ttk.LabelFrame(root, text="Trạng thái", padding=8)
-        log_frame.pack(fill=tk.BOTH, expand=True)
-        self.log_text = tk.Text(log_frame, height=8, wrap=tk.WORD)
-        self.log_text.pack(fill=tk.BOTH, expand=True)
-        self.log_text.tag_configure("ok", foreground="#147d33")
-        self.log_text.tag_configure("warn", foreground="#9a6700")
-        self.log_text.tag_configure("error", foreground="#cf222e")
-        self.log_text.tag_configure("click", foreground="#0969da")
 
     def _current_profile(self) -> BrowserProfile:
         return BrowserProfile(
@@ -402,6 +447,11 @@ class AutoNextGui(tk.Tk):
 
     def _auto_start_browser(self) -> None:
         if self.browser_controller is not None and not self.browser_controller.stop_requested:
+            return
+        today_sec = get_today_study_seconds(self.logs_dir)
+        if today_sec >= self.daily_limit_seconds:
+            limit_text = format_duration(self.daily_limit_seconds)
+            self._log(f"Hôm nay đã học đủ {limit_text} countdown, không tự động khởi chạy trình duyệt.", "warn")
             return
         last_url = self._load_browser_state_url()
         if last_url:
@@ -664,22 +714,83 @@ class AutoNextGui(tk.Tk):
     def _catalog_thread_update(self, catalog: CourseCatalog) -> None:
         self.after(0, lambda: self._render_catalog(catalog))
 
+    def _on_reset_today_click(self) -> None:
+        if messagebox.askyesno(
+            "Xác nhận Reset",
+            "Bạn có chắc chắn muốn reset số giờ đã học hôm nay về 0?\n"
+            "(Lưu ý: Thời gian hôm nay sẽ bắt đầu tính lại từ 0 phút / 10 giờ)",
+        ):
+            reset_today_study_seconds(self.logs_dir)
+            self._refresh_daily_study_display()
+            self._log("Đã reset số giờ học hôm nay về 0 phút.", "ok")
+
+    def _refresh_daily_study_display(self) -> None:
+        today_sec = get_today_study_seconds(self.logs_dir)
+        total_sec = self.latest_catalog.completed_seconds if self.latest_catalog else 0
+        self.total_learned_var.set(f"Tổng giờ đã học được: {format_duration(total_sec)}")
+        self.today_learned_var.set(
+            f"Đã học hôm nay: {format_duration(today_sec)} / {format_duration(self.daily_limit_seconds)}"
+        )
+
+    def _periodic_study_time_refresh(self) -> None:
+        try:
+            self._refresh_daily_study_display()
+        except Exception:
+            pass
+        self.after(2000, self._periodic_study_time_refresh)
+
+    def _study_time_thread_update(self, today_seconds: int) -> None:
+        self.after(0, lambda: self._on_study_time_update(today_seconds))
+
+    def _on_study_time_update(self, today_seconds: int) -> None:
+        limit_text = format_duration(self.daily_limit_seconds)
+        self.today_learned_var.set(f"Đã học hôm nay: {format_duration(today_seconds)} / {limit_text}")
+
+    def _limit_reached_thread_update(self, today_seconds: int) -> None:
+        self.after(0, lambda: self._on_limit_reached(today_seconds))
+
+    def _on_limit_reached(self, today_seconds: int) -> None:
+        limit_text = format_duration(self.daily_limit_seconds)
+        self.status_var.set("ĐỦ 10 GIỜ - ĐANG THOÁT")
+        self._refresh_daily_study_display()
+        self._log(
+            f"[GIỚI HẠN 10 GIỜ] Đã hoàn thành đủ {limit_text} countdown hôm nay! Tự động dừng Chrome và thoát app sau 3 giây...",
+            "warn",
+        )
+        self.after(3000, self._exit_app_due_to_limit)
+
+    def _exit_app_due_to_limit(self) -> None:
+        try:
+            if self.browser_controller is not None:
+                self.browser_controller.stop_requested = True
+        except Exception:
+            pass
+        try:
+            self.destroy()
+        except Exception:
+            pass
+        sys.exit(0)
+
     def _render_catalog(self, catalog: CourseCatalog) -> None:
         self.latest_catalog = catalog
         self.catalog_tree.delete(*self.catalog_tree.get_children())
         completed_courses = sum(1 for course in catalog.courses if course.completed)
-        today_text = format_duration(catalog.today_app_seconds)
-        limit_text = format_duration(catalog.daily_limit_seconds)
+        today_sec = get_today_study_seconds(self.logs_dir)
+        today_text = format_duration(today_sec)
+        limit_text = format_duration(catalog.daily_limit_seconds or self.daily_limit_seconds)
+        total_learned_text = format_duration(catalog.completed_seconds)
+
+        self.total_learned_var.set(f"Tổng giờ đã học được: {total_learned_text}")
+        self.today_learned_var.set(f"Đã học hôm nay: {today_text} / {limit_text}")
         self.catalog_summary_var.set(
             f"{catalog.learner_name or 'Người học'} - {len(catalog.courses)} khóa, {completed_courses} khóa xong, "
-            f"{catalog.completed_lessons}/{catalog.total_lessons} bài xong, "
-            f"hôm nay app ghi nhận {today_text}/{limit_text}."
+            f"{catalog.completed_lessons}/{catalog.total_lessons} bài xong."
         )
         for course_index, course in enumerate(catalog.courses, start=1):
             course_id = f"course-{course_index}"
             progress = f"{course.progress_percent}%" if course.progress_percent is not None else ""
             status = "Hoàn thành" if course.completed else "Đang học"
-            time_text = ""
+            time_text = format_duration(course.completed_seconds) if course.completed_seconds else ""
             self.catalog_tree.insert(
                 "",
                 tk.END,
@@ -708,6 +819,18 @@ class AutoNextGui(tk.Tk):
 
     def _toggle_browser_running(self) -> None:
         if self.browser_controller is None or self.browser_controller.stop_requested:
+            today_sec = get_today_study_seconds(self.logs_dir)
+            if today_sec >= self.daily_limit_seconds:
+                limit_text = format_duration(self.daily_limit_seconds)
+                messagebox.showinfo(
+                    "Đã đủ 10 giờ học",
+                    f"Hôm nay bạn đã học đủ {limit_text} (tối đa theo quy định).\n"
+                    "Ứng dụng sẽ tự động reset vào ngày mai.\n"
+                    "(Bấm 'Reset giờ hôm nay' nếu bạn muốn bắt đầu chu kỳ mới).",
+                )
+                self._log(f"Đã đạt giới hạn {limit_text}/ngày hôm nay.", "warn")
+                return
+
             self._save_profile()
             profile = self._current_profile()
             url = profile.url if profile.auto_open_url else None
@@ -729,11 +852,14 @@ class AutoNextGui(tk.Tk):
                 auto_click_buttons=tuple(profile.auto_click_buttons),
                 auto_open_next_course=profile.auto_open_next_course,
                 initial_catalog=self.latest_catalog,
+                daily_limit_seconds=self.daily_limit_seconds,
             )
             self.browser_controller = BrowserAutoNextController(
                 options,
                 status_callback=self._thread_log,
                 catalog_callback=self._catalog_thread_update,
+                study_time_callback=self._study_time_thread_update,
+                limit_reached_callback=self._limit_reached_thread_update,
             )
             self.browser_thread = threading.Thread(target=self.browser_controller.run_forever, daemon=True)
             self.browser_thread.start()
@@ -750,7 +876,10 @@ class AutoNextGui(tk.Tk):
     def _on_close(self) -> None:
         if self.browser_controller is not None:
             self.browser_controller.stop_requested = True
-        self.destroy()
+        try:
+            self.destroy()
+        except Exception:
+            pass
 
 
 def run_gui(

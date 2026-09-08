@@ -16,15 +16,20 @@ from pynput import keyboard
 
 from config import ClickTarget
 from course_catalog import (
+    DEFAULT_DAILY_LIMIT_SECONDS,
     CourseCatalog,
     CourseInfo,
     LessonInfo,
+    add_today_study_seconds,
     catalog_to_dict,
+    format_duration,
+    get_today_study_seconds,
     infer_percent_after_title,
     load_today_app_seconds,
     normalize_space,
     parse_percent,
     parse_vietnamese_duration_seconds,
+    reset_today_study_seconds,
     strip_trailing_course_meta,
 )
 from power import prevent_sleep, restore_sleep
@@ -34,6 +39,7 @@ from timer_reader import TimerValue
 
 StatusCallback = Callable[[str], None]
 CatalogCallback = Callable[[CourseCatalog], None]
+StudyTimeCallback = Callable[[int], None]
 
 
 class BrowserAutomationError(RuntimeError):
@@ -62,6 +68,7 @@ class BrowserRunOptions:
     auto_click_buttons: tuple[ClickTarget, ...] = field(default_factory=tuple)
     auto_open_next_course: bool = True
     initial_catalog: CourseCatalog | None = None
+    daily_limit_seconds: int = DEFAULT_DAILY_LIMIT_SECONDS
 
 
 _LABEL_PATTERN = re.compile(r"\b(gio|phut|giay)\b", re.IGNORECASE)
@@ -315,10 +322,14 @@ class BrowserAutoNextController:
         *,
         status_callback: StatusCallback | None = None,
         catalog_callback: CatalogCallback | None = None,
+        study_time_callback: StudyTimeCallback | None = None,
+        limit_reached_callback: Callable[[int], None] | None = None,
     ) -> None:
         self.options = options
         self.status_callback = status_callback
         self.catalog_callback = catalog_callback
+        self.study_time_callback = study_time_callback
+        self.limit_reached_callback = limit_reached_callback
         self.running = False
         self.stop_requested = False
         self._zero_reads = 0
@@ -328,6 +339,9 @@ class BrowserAutoNextController:
         self._network_timer_value: TimerValue | None = None
         self._network_timer_monotonic = 0.0
         self._last_countdown_url = ""
+        self._last_countdown_remaining_seconds: int | None = None
+        self._last_countdown_slide_url: str = ""
+        self._last_countdown_tick_monotonic: float = 0.0
         self._active_page = None
         self._attached_page_ids: set[int] = set()
         self._last_keep_awake_monotonic = 0.0
@@ -447,6 +461,21 @@ class BrowserAutoNextController:
                             time.sleep(0.1)
                             continue
 
+                        today_sec = get_today_study_seconds(self.options.logs_dir)
+                        if today_sec >= self.options.daily_limit_seconds:
+                            limit_text = format_duration(self.options.daily_limit_seconds)
+                            self._emit(
+                                f"[GIỚI HẠN 10 GIỜ] Đã đủ {limit_text} countdown hôm nay! Tự động dừng Chrome và thoát app...",
+                                force=True,
+                            )
+                            self.stop_requested = True
+                            if self.limit_reached_callback is not None:
+                                try:
+                                    self.limit_reached_callback(today_sec)
+                                except Exception:
+                                    pass
+                            break
+
                         started = time.monotonic()
                         try:
                             current_page = self._detect_active_lesson_page(context) or self._active_page or page
@@ -465,13 +494,20 @@ class BrowserAutoNextController:
                                 self._emit(f"[KIEM TRA SELECTOR] {prefix}: {detail}", force=True)
                             value = self._read_timer(current_page)
                             self._emit(f"[RUNNING/BROWSER] {self._last_timer_source}: {value}")
+                            self._track_countdown_progress(current_page, value)
+                            if self.stop_requested:
+                                break
                             self._handle_periodic_clicks()
                             self._handle_timer_value(current_page, value)
                         except BrowserAutomationError as exc:
                             self._zero_reads = 0
+                            self._last_countdown_remaining_seconds = None
+                            self._last_countdown_slide_url = ""
                             self._emit(f"[BROWSER ERROR] {exc}", force=True)
                         except (PlaywrightError, PlaywrightTimeoutError) as exc:
                             self._zero_reads = 0
+                            self._last_countdown_remaining_seconds = None
+                            self._last_countdown_slide_url = ""
                             self._emit(f"[PLAYWRIGHT ERROR] {exc}", force=True)
 
                         elapsed = time.monotonic() - started
@@ -614,10 +650,8 @@ class BrowserAutoNextController:
             source_url=list_url,
             learner_name=learner_name,
             courses=courses,
-            today_app_seconds=max(
-                load_today_app_seconds(self.options.logs_dir / "session-history.jsonl"),
-                sum(course.completed_seconds for course in courses),
-            ),
+            today_app_seconds=get_today_study_seconds(self.options.logs_dir),
+            daily_limit_seconds=self.options.daily_limit_seconds,
         )
         self._last_catalog = catalog
         self._save_catalog(catalog)
@@ -992,6 +1026,43 @@ class BrowserAutoNextController:
         except Exception:
             pass
 
+    def _track_countdown_progress(self, page, value: TimerValue) -> None:
+        current_url = str(page.url or "")
+        current_remaining = value.hours * 3600 + value.minutes * 60 + value.seconds
+        now = time.monotonic()
+
+        if (
+            self._last_countdown_remaining_seconds is not None
+            and self._last_countdown_slide_url == current_url
+            and self._last_countdown_remaining_seconds > current_remaining
+        ):
+            delta = self._last_countdown_remaining_seconds - current_remaining
+            elapsed = now - self._last_countdown_tick_monotonic
+            max_allowed_delta = max(5, int(elapsed * 2.0 + 3))
+            if 0 < delta <= max_allowed_delta:
+                today_sec = add_today_study_seconds(self.options.logs_dir, delta)
+                if self.study_time_callback is not None:
+                    try:
+                        self.study_time_callback(today_sec)
+                    except Exception:
+                        pass
+                if today_sec >= self.options.daily_limit_seconds:
+                    limit_text = format_duration(self.options.daily_limit_seconds)
+                    self._emit(
+                        f"[GIỚI HẠN 10 GIỜ] Đã hoàn thành đủ {limit_text} countdown hôm nay! Tự động dừng Chrome và thoát app...",
+                        force=True,
+                    )
+                    self.stop_requested = True
+                    if self.limit_reached_callback is not None:
+                        try:
+                            self.limit_reached_callback(today_sec)
+                        except Exception:
+                            pass
+
+        self._last_countdown_remaining_seconds = current_remaining
+        self._last_countdown_slide_url = current_url
+        self._last_countdown_tick_monotonic = now
+
     def _handle_timer_value(self, page, value: TimerValue) -> None:
         if value.is_zero:
             self._zero_reads += 1
@@ -1024,6 +1095,8 @@ class BrowserAutoNextController:
             raise BrowserAutomationError(f"Kiem tra selector that bai truoc khi click: {detail}")
         self._click_next_button(page)
         self._clear_network_timer()
+        self._last_countdown_remaining_seconds = None
+        self._last_countdown_slide_url = ""
         self._last_click_monotonic = time.monotonic()
         self._zero_reads = 0
         self._history("next_click", url=before_url, timer=str(value), source=self._last_timer_source)

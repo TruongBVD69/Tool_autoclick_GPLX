@@ -12,10 +12,18 @@ from config import DEFAULT_CONFIG_PATH, config_exists, load_config, save_config
 from controller import AutoNextController
 from runtime_paths import app_root
 from screen_capture import enable_windows_dpi_awareness
-
+import os
+from pathlib import Path
 
 PROJECT_ROOT = app_root()
-LOGS_DIR = PROJECT_ROOT / "logs"
+
+APP_DATA_DIR = Path(os.environ["LOCALAPPDATA"]) / "AutoNextPage"
+
+LOGS_DIR = APP_DATA_DIR / "logs"
+PROFILE_DIR = APP_DATA_DIR / "profiles"
+
+LOGS_DIR.mkdir(parents=True, exist_ok=True)
+PROFILE_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def parse_args() -> argparse.Namespace:
