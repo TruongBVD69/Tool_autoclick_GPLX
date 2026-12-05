@@ -1,5 +1,5 @@
 #define MyAppName "Auto Next Page"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "2.0.1"
 #define MyAppPublisher "Auto Next Page"
 #define MyAppExeName "AutoNextPage.exe"
 
@@ -21,10 +21,10 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir={#InstallerOutDir}
 OutputBaseFilename=AutoNextPageSetup
-Compression=lzma
+Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesInstallIn64BitMode=x64os
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -34,13 +34,7 @@ Name: "desktopicon"; Description: "Tao bieu tuong ngoai Desktop"; GroupDescripti
 
 [Files]
 Source: "{#PortableDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PortableDir}\ms-playwright\*"; DestDir: "{app}\ms-playwright"; Excludes: ".links\*"; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist
-
-[INI]
-Filename: "{app}\installed.ini"; Section: "Installation"; Key: "Managed"; String: "1"
-
-[UninstallDelete]
-Type: files; Name: "{app}\installed.ini"
+Source: "{#PortableDir}\ms-playwright\*"; DestDir: "{app}\ms-playwright"; Excludes: ".links\*"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

@@ -801,7 +801,7 @@ class AutoNextGui(tk.Tk):
             )
             for lesson_index, lesson in enumerate(course.lessons, start=1):
                 lesson_progress = f"{lesson.progress_percent}%" if lesson.progress_percent is not None else ""
-                lesson_status = "Xong" if lesson.completed else "Chưa xong"
+                lesson_status = "Xong" if lesson.is_complete else "Chưa xong"
                 self.catalog_tree.insert(
                     course_id,
                     tk.END,

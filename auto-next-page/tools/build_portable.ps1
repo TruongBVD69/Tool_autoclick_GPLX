@@ -28,7 +28,7 @@ Write-Host "Python:       $Python"
 & $Python -c "import PyInstaller; print(PyInstaller.__version__)" | Out-Null
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Chua cai PyInstaller trong moi truong Python dang dung. Chay: python -m pip install -r requirements.txt"
+    throw "Chua cai PyInstaller trong moi truong Python dang dung. Chay: python -m pip install -r requirements-release.txt"
 }
 
 # ============================================================
@@ -110,7 +110,7 @@ if (-not $SkipChromiumInstall) {
     Write-Host ""
 
     try {
-        & $Python -m playwright install chromium
+        & $Python -m playwright install --no-shell chromium
         if ($LASTEXITCODE -ne 0) {
             throw "Playwright install chromium that bai. Hay xem log phia tren."
         }

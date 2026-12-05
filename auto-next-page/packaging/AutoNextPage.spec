@@ -12,13 +12,10 @@ if not tcltk_info.available:
     raise SystemExit("The build Python must include tkinter and Tcl/Tk.")
 
 a = Analysis(
-    [str(src_dir / "main.py")],
+    [str(src_dir / "student_app.py")],
     pathex=[str(src_dir)],
     binaries=[],
-    datas=[
-        (str(project_root / "README.md"), "."),
-        (str(project_root / "config.example.json"), "."),
-    ],
+    datas=[],
     hiddenimports=[],
     excludes=["pytest", "tests"],
     noarchive=False,

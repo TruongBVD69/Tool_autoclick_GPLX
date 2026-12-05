@@ -1,55 +1,61 @@
 # Auto Next Page
 
-Ứng dụng Python cho Windows, dùng Playwright để theo dõi timer của trang học và tự bấm nút `Trang sau` khi timer thật sự về `0 giờ, 0 phút, 0 giây`.
-
-Luồng chính hiện tại là **Trình duyệt mặc định**. Phần OCR/OpenCV/PyAutoGUI cũ vẫn còn cho chế độ CLI, nhưng giao diện chính không còn dùng xử lý ảnh.
-
-## Tính năng chính
-
-- GUI bằng `tkinter`, mặc định chạy browser mode.
-- Đọc timer từ API countdown mà trang web tự gọi.
-- Click nút `Trang sau` bằng selector Playwright, mặc định `#next-slide-button`.
-- Tự nhận diện tab bài học khi mở nhiều tab theo domain/pattern đã cấu hình.
-- Auto resume khi reload hoặc mất mạng: app tiếp tục nghe API countdown và bám lại tab phù hợp.
-- Lưu profile riêng cho từng website/bộ học trong thư mục `profiles/`.
-- Xuất/nhập profile JSON để chuyển sang máy khác.
-- Lưu lịch sử phiên, timer và lần click vào `logs/session-history.jsonl`.
-- Kiểm tra selector nút trước khi click; nếu không click được sẽ báo lỗi rõ trong log.
-- Bộ lọc an toàn tùy chọn: chỉ click khi API và DOM cùng xác nhận timer.
-- Nút autoclick tọa độ định kỳ để giữ phiên hoặc tránh sleep màn hình.
-- Quét danh sách khóa học của tài khoản, từng bài trong khóa, tiến trình bài, khóa đã hoàn thành và thời gian hoàn thành hiển thị trên web.
-- Mở bài/khóa chưa hoàn thành tiếp theo; khi hết nút `Trang sau`, app có thể tự chuyển sang khóa/bài chưa xong trong catalog đã quét.
-- Hiển thị giới hạn 10 giờ/ngày theo thời lượng phiên app ghi nhận trong ngày.
-- Chế độ chạy thử không click, chạy ẩn, ghi debug, hiện/ẩn log.
-- PyAutoGUI fail-safe cho các nút tọa độ: đưa chuột vào góc trên bên trái để dừng khẩn cấp.
-
-Tool không tua video, không sửa JavaScript trang, không gửi request giả và không can thiệp tiến trình học. Browser mode chỉ quan sát dữ liệu trang tự tải và click nút thật trên giao diện.
+Ứng dụng Windows cho 1–4 học viên EcoTek. App dùng Playwright để mở từng phiên Chromium riêng, quét khóa học, theo dõi bộ đếm và bấm nút `Trang sau` trên trang.
 
 ## Cài đặt
+
+Mở `AutoNextPageSetup.exe` để cài trên Windows 64-bit. Bản cài đã kèm Chromium và mở thẳng giao diện học viên.
+
+Nếu chạy giao diện học viên từ mã nguồn, dùng Python có Tkinter và chạy:
 
 ```powershell
 cd D:\work\Git\Tool_autoclick_GPLX\auto-next-page
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-python -m playwright install chromium
-```
-
-Nếu muốn dùng lại chế độ OCR cũ, cài thêm Tesseract OCR tại:
-
-https://github.com/UB-Mannheim/tesseract/wiki
-
-Đường dẫn thường gặp:
-
-```text
-C:\Program Files\Tesseract-OCR\tesseract.exe
+python -m pip install -r requirements-release.txt
+python -m playwright install --no-shell chromium
 ```
 
 ## Chạy app
 
 ```powershell
 python src\main.py
+```
+
+App mở ở chế độ cửa sổ phóng to, vẫn hiển thị thanh tiêu đề và thanh tác vụ Windows. App xếp hai khung học viên mỗi hàng. Bấm `Toàn màn hình` để chuyển chế độ hoặc nhấn `Esc` để rời chế độ toàn màn hình. Chọn từ 1 đến 4 học viên, nhập thông tin rồi bấm `Chạy` để đăng nhập EcoTek trong một phiên Chromium riêng cho từng người.
+
+Khi chạy từ hai học viên trở lên, app thu nhỏ và xếp các cửa sổ Chromium theo lưới 2×2 trong vùng làm việc của màn hình. Thứ tự là trên trái, trên phải, dưới trái, dưới phải.
+
+Ba nút `Chạy`, `Tạm dừng` và `Thoát` nằm giữa thanh trên. Khi mở bài, app chờ EcoTek trả dữ liệu thời gian rồi xác nhận bộ đếm về 0 hai lần liên tiếp mới bấm `Trang sau`. `Tạm dừng` ngừng kiểm tra bộ đếm và bấm chuyển trang cho tất cả học viên. Bấm `Tiếp tục` trên cùng nút để theo dõi lại.
+
+Windows giữ máy và màn hình thức trong khi các phiên Chromium của app còn chạy. App trả lại chế độ ngủ theo cài đặt Windows khi các phiên kết thúc hoặc bạn thoát app.
+
+Sau khi quét, app mở bài đầu tiên chưa hoàn thành theo thứ tự khóa và bài trên EcoTek. Với mỗi bài đang mở, app giữ nguyên trang nếu bộ đếm hiện `NaN` hoặc số 0 trong lúc tải. Bài đã xác nhận 100% có thể chuyển tiếp khi EcoTek trả thời gian hợp lệ bằng 0. Với bài chưa hoàn thành, app chờ bộ đếm chạy rồi giảm về 0. Nếu đã hết thời gian và trang thiếu nút `Trang sau`, app tìm bài chưa hoàn thành tiếp theo trong danh sách, kể cả ở khóa khác.
+
+Khi chuyển sang bài khác, app đọc lại riêng khóa vừa học và lưu tiến độ khóa và bài theo EcoTek. Việc bộ đếm về 0 hoặc chuyển trang không tự đổi tiến độ thành 100%.
+
+Khi mở bài, app cuộn để đưa bộ đếm về giữa cửa sổ. Nếu nút `Trang sau` chưa bấm được hoặc EcoTek chưa chuyển trang sau khi bấm, trạng thái bên dưới tên học viên sẽ hiển thị bước đang chờ.
+
+Chế độ nhiều học viên dùng lại cách đọc phản hồi countdown và `data-end-time` của bản cũ. Mỗi phiên chỉ nhận dữ liệu của bài đang mở trong cửa sổ của học viên đó.
+
+Khung học viên hiển thị tổng giờ theo dữ liệu khóa học, số bài hoàn thành trên tổng số bài và thời gian hôm nay trên giới hạn 10 giờ. Thời gian hôm nay được tính từ số giây bộ đếm đã giảm trong lúc app theo dõi, lưu theo tài khoản và tự về 0 khi sang ngày mới. Khi đủ 10 giờ theo số liệu này, app dừng tự chuyển bài cho học viên đó.
+
+Khi học viên đang mở bài, khung của người đó hiển thị tên khóa, tên bài và thời gian còn lại theo bộ đếm của cửa sổ Chromium tương ứng.
+
+Nút `Quét khóa học` trong từng khung dùng lại phiên EcoTek của học viên để làm mới danh sách. Sau khi quét thành công, app tiếp tục từ bài chưa hoàn thành đầu tiên theo danh sách mới. Nếu app đang tạm dừng, bài được mở khi bấm `Tiếp tục`.
+
+Sau mỗi lần đăng nhập thành công, app quét danh sách khóa một lần và đọc tiến độ của từng khóa, từng bài. Mục `Thông tin khóa học` thu gọn bài học khi mở. Bấm dấu `+` cạnh khóa để xem các bài. App hiển thị `0%` khi EcoTek báo chưa bắt đầu hoặc trả về giá trị 0, và `—` khi không có dữ liệu. Kết quả đã lưu tự nạp lại khi mở app.
+
+`Lưu thông tin` và `Chạy` lưu số học viên, tài khoản và mật khẩu để nạp lại lần sau. Windows DPAPI mã hóa dữ liệu trong `%LOCALAPPDATA%\AutoNextPage\students.dpapi` theo tài khoản Windows hiện tại. Nút `Xóa thông tin` trên đầu mỗi khung xóa cả tài khoản, mật khẩu, khóa học, bài học và tiến độ đã lưu của học viên đó.
+
+## Chế độ cũ trong mã nguồn
+
+Các mục dưới đây dùng cho chế độ cũ chạy từ mã nguồn. Cài `requirements.txt` để dùng các chế độ này.
+
+Để mở giao diện theo dõi bài học cũ:
+
+```powershell
+python src\main.py --legacy-gui
 ```
 
 Trong giao diện:
@@ -149,7 +155,7 @@ python -m pytest
 
 ## Build Portable
 
-Môi trường Python dùng để build cần có `tkinter` và Tcl/Tk. Cài các thư viện trong `requirements.txt` trước khi chạy script.
+Môi trường Python dùng để build cần có Tkinter và Tcl/Tk. Cài `requirements-release.txt` trước khi chạy script.
 
 ```powershell
 cd D:\work\Git\Tool_autoclick_GPLX\auto-next-page

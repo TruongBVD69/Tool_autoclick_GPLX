@@ -4,14 +4,9 @@ import argparse
 import logging
 from pathlib import Path
 
-import pytesseract
-
-from calibration import run_calibration
-from browser_controller import BrowserAutoNextController, BrowserRunOptions
-from config import DEFAULT_CONFIG_PATH, config_exists, load_config, save_config
-from controller import AutoNextController
+from config import DEFAULT_CONFIG_PATH
 from runtime_paths import local_data_root, settings_root
-from screen_capture import enable_windows_dpi_awareness
+from windows_display import enable_windows_dpi_awareness
 
 LOGS_DIR = local_data_root() / "logs"
 
@@ -25,6 +20,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--debug", action="store_true", help="Luu anh da tien xu ly va log chi tiet.")
     parser.add_argument("--dry-run", action="store_true", help="Nhan dang binh thuong nhung khong click.")
     parser.add_argument("--cli", action="store_true", help="Chay che do terminal cu, khong mo GUI.")
+    parser.add_argument("--legacy-gui", action="store_true", help="Mo giao dien theo doi bai hoc cu.")
     parser.add_argument(
         "--mode",
         choices=("screen", "browser"),
@@ -68,6 +64,8 @@ def setup_logging(debug: bool) -> None:
 
 
 def configure_tesseract(tesseract_cmd: str | None) -> str | None:
+    import pytesseract
+
     if tesseract_cmd:
         pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
         return tesseract_cmd
@@ -82,10 +80,17 @@ def configure_tesseract(tesseract_cmd: str | None) -> str | None:
 
 def main() -> int:
     args = parse_args()
+    if args.mode == "screen" and not (args.cli or args.calibrate or args.legacy_gui or args.dry_run or args.debug):
+        from student_app import main as run_student_app
+
+        return run_student_app()
+
     setup_logging(args.debug)
     enable_windows_dpi_awareness()
 
     if args.mode == "browser":
+        from browser_controller import BrowserAutoNextController, BrowserRunOptions
+
         if not args.url and not args.manual:
             raise SystemExit("Can truyen --url hoac --manual khi dung --mode browser.")
         options = BrowserRunOptions(
@@ -120,6 +125,10 @@ def main() -> int:
             tesseract_cmd=args.tesseract_cmd,
         )
         return 0
+
+    from calibration import run_calibration
+    from config import config_exists, load_config, save_config
+    from controller import AutoNextController
 
     if args.calibrate or not config_exists(args.config):
         config = run_calibration(args.config, logs_dir=LOGS_DIR)
