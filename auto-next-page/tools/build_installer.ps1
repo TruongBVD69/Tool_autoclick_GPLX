@@ -1,5 +1,6 @@
 param(
-    [switch]$SkipPortableBuild
+    [switch]$SkipPortableBuild,
+    [string]$ReleaseRoot = (Join-Path $PSScriptRoot "..\release")
 )
 
 $ErrorActionPreference = "Stop"
@@ -9,6 +10,7 @@ $ErrorActionPreference = "Stop"
 # ============================================================
 
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$ReleaseRoot = [System.IO.Path]::GetFullPath($ReleaseRoot)
 Set-Location $ProjectRoot
 
 Write-Host "Project root: $ProjectRoot"
@@ -25,7 +27,7 @@ if (-not $SkipPortableBuild) {
     Write-Host "========================================"
     Write-Host ""
 
-    & (Join-Path $ProjectRoot "tools\build_portable.ps1")
+    & (Join-Path $ProjectRoot "tools\build_portable.ps1") -ReleaseRoot $ReleaseRoot
 
     if ($LASTEXITCODE -ne 0) {
         throw "Build portable that bai."
@@ -36,7 +38,6 @@ if (-not $SkipPortableBuild) {
 # Portable release marker
 # ============================================================
 
-$ReleaseRoot = Join-Path $ProjectRoot "release"
 $PortableMarker = Join-Path $ReleaseRoot "latest.txt"
 
 if (-not (Test-Path $PortableMarker)) {

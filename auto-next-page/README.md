@@ -85,7 +85,7 @@ Sau đó app vào từng khóa để đọc danh sách bài. Kết quả hiện 
 Kết quả quét được lưu tại:
 
 ```text
-logs/catalog/latest.json
+%LOCALAPPDATA%\AutoNextPage\logs\catalog\latest.json
 ```
 
 Checkbox `Tự chuyển sang khóa/bài chưa xong` dùng catalog đã quét. Khi timer về 0 mà nút `Trang sau` không còn khả dụng, app sẽ mở bài/khóa chưa hoàn thành tiếp theo thay vì click tọa độ.
@@ -101,9 +101,9 @@ Sau đó app sẽ cho chọn tọa độ bằng một lần click chuột trái 
 
 ## Profile Và Lịch Sử
 
-- Profile lưu tại `profiles/<ten-profile>.json`.
-- Lịch sử chạy/click lưu tại `logs/session-history.jsonl`.
-- Debug payload API countdown lưu tại `logs/browser-debug/` khi bật `Ghi debug`.
+- Khi chạy từ mã nguồn hoặc bản portable, `profiles/`, `config.json` và `.browser-profile/` nằm cạnh ứng dụng.
+- Bản cài Windows lưu `profiles/`, `config.json` và `.browser-profile/` trong `%LOCALAPPDATA%\AutoNextPage`.
+- Mọi bản chạy ghi lịch sử vào `%LOCALAPPDATA%\AutoNextPage\logs\session-history.jsonl` và dữ liệu gỡ lỗi countdown vào thư mục `browser-debug` bên trong `logs` khi bật `Ghi debug`.
 
 Khi mở app GUI, app tự:
 
@@ -149,6 +149,8 @@ python -m pytest
 
 ## Build Portable
 
+Môi trường Python dùng để build cần có `tkinter` và Tcl/Tk. Cài các thư viện trong `requirements.txt` trước khi chạy script.
+
 ```powershell
 cd D:\work\Git\Tool_autoclick_GPLX\auto-next-page
 .\tools\build_portable.ps1
@@ -157,10 +159,12 @@ cd D:\work\Git\Tool_autoclick_GPLX\auto-next-page
 Kết quả:
 
 ```text
-dist\AutoNextPage\AutoNextPage.exe
+release\AutoNextPage-<thoi-diem-build>\AutoNextPage.exe
 ```
 
 ## Build Installer Inno Setup
+
+Cài Inno Setup rồi chạy:
 
 ```powershell
 .\tools\build_installer.ps1
@@ -169,11 +173,9 @@ dist\AutoNextPage\AutoNextPage.exe
 Kết quả:
 
 ```text
-packaging\output\AutoNextPageSetup.exe
+release\installer\AutoNextPageSetup.exe
 ```
 
-Lưu ý:
-
-- Portable/installer sẽ dùng `logs`, `profiles`, `config.json`, `.browser-profile` cạnh thư mục app.
-- Lần build đầu có thể phải tải Chromium cho Playwright.
-- Nếu máy đích chưa có Chromium trong `ms-playwright`, app sẽ dùng browser cache đã đóng gói cùng bản portable.
+- Build mặc định tải Chromium vào `ms-playwright` cạnh file `.exe`. Giữ thư mục này cùng file `.exe` khi chép bản portable sang máy khác.
+- Chạy `build_installer.ps1 -SkipPortableBuild` để đóng gói bản portable mới nhất đã build.
+- Cả hai script nhận `-ReleaseRoot` để ghi sang thư mục khác. Dùng cùng một đường dẫn khi build installer với `-SkipPortableBuild`.

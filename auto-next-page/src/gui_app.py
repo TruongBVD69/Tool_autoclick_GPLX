@@ -23,7 +23,7 @@ from course_catalog import (
     get_today_study_seconds,
     reset_today_study_seconds,
 )
-from runtime_paths import app_root
+from runtime_paths import settings_root
 from screen_capture import (
     capture_virtual_screen_pil,
     enable_windows_dpi_awareness,
@@ -160,7 +160,7 @@ class AutoNextGui(tk.Tk):
         self.geometry("1000x700")
         self.minsize(920, 580)
 
-        self.project_root = app_root()
+        self.project_root = settings_root()
         self.logs_dir = logs_dir
         self.browser_controller: BrowserAutoNextController | None = None
         self.browser_thread: threading.Thread | None = None

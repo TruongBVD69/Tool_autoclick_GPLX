@@ -33,6 +33,7 @@ from course_catalog import (
     strip_trailing_course_meta,
 )
 from power import prevent_sleep, restore_sleep
+from runtime_paths import app_root
 from screen_capture import logical_point_to_virtual_image_point
 from timer_reader import TimerValue
 
@@ -413,9 +414,11 @@ class BrowserAutoNextController:
         self._open_next_lesson_requested = True
 
     def run_forever(self) -> None:
-        local_browsers = self.options.profile_dir.parent / "ms-playwright"
-        if local_browsers.exists():
-            os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(local_browsers))
+        for root in (self.options.profile_dir.parent, app_root()):
+            local_browsers = root / "ms-playwright"
+            if local_browsers.is_dir():
+                os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(local_browsers))
+                break
         try:
             from playwright.sync_api import Error as PlaywrightError
             from playwright.sync_api import TimeoutError as PlaywrightTimeoutError

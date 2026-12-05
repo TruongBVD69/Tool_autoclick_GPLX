@@ -5,10 +5,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from runtime_paths import app_root
+from runtime_paths import settings_root
 
 
-DEFAULT_CONFIG_PATH = app_root() / "config.json"
+DEFAULT_CONFIG_PATH = settings_root() / "config.json"
 
 
 @dataclass(frozen=True)

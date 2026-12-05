@@ -33,7 +33,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Tao bieu tuong ngoai Desktop"; GroupDescription: "Bieu tuong:"; Flags: unchecked
 
 [Files]
-Source: "{#PortableDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PortableDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PortableDir}\ms-playwright\*"; DestDir: "{app}\ms-playwright"; Excludes: ".links\*"; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist
+
+[INI]
+Filename: "{app}\installed.ini"; Section: "Installation"; Key: "Managed"; String: "1"
+
+[UninstallDelete]
+Type: files; Name: "{app}\installed.ini"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

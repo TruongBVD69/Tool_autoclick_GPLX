@@ -1,5 +1,6 @@
 param(
-    [switch]$SkipChromiumInstall
+    [switch]$SkipChromiumInstall,
+    [string]$ReleaseRoot = (Join-Path $PSScriptRoot "..\release")
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,17 +35,10 @@ if ($LASTEXITCODE -ne 0) {
 # Build directories
 # ============================================================
 
-$BuildWorkDir = Join-Path $ProjectRoot "build"
-$BuildDistDir = Join-Path $ProjectRoot "dist"
-
-# Release root is INSIDE project
-$PortableRoot = Join-Path $ProjectRoot "release"
-
-# Timestamp for this build
-$PortableStamp = Get-Date -Format "yyyyMMdd-HHmmss"
-
-# Final portable folder
+$PortableRoot = [System.IO.Path]::GetFullPath($ReleaseRoot)
+$PortableStamp = Get-Date -Format "yyyyMMdd-HHmmss-fff"
 $PortableDir = Join-Path $PortableRoot "AutoNextPage-$PortableStamp"
+$BuildWorkDir = Join-Path ([System.IO.Path]::GetTempPath()) "AutoNextPage-build-$PortableStamp"
 
 # Marker pointing to the latest portable build
 $PortableMarker = Join-Path $PortableRoot "latest.txt"
@@ -54,8 +48,6 @@ $PortableMarker = Join-Path $PortableRoot "latest.txt"
 # ============================================================
 
 [void][System.IO.Directory]::CreateDirectory($BuildWorkDir)
-[void][System.IO.Directory]::CreateDirectory($BuildDistDir)
-[void][System.IO.Directory]::CreateDirectory($PortableRoot)
 [void][System.IO.Directory]::CreateDirectory($PortableDir)
 
 Write-Host ""
@@ -63,7 +55,6 @@ Write-Host "========================================"
 Write-Host "Build information"
 Write-Host "========================================"
 Write-Host "Build folder:    $BuildWorkDir"
-Write-Host "Dist folder:     $BuildDistDir"
 Write-Host "Release folder:  $PortableDir"
 Write-Host ""
 
@@ -80,7 +71,7 @@ Write-Host ""
     .\packaging\AutoNextPage.spec `
     --clean `
     --noconfirm `
-    --distpath $BuildDistDir `
+    --distpath $PortableDir `
     --workpath $BuildWorkDir
 
 if ($LASTEXITCODE -ne 0) {
@@ -90,21 +81,6 @@ if ($LASTEXITCODE -ne 0) {
 # ============================================================
 # Check EXE
 # ============================================================
-
-$BuiltExe = Join-Path $BuildDistDir "AutoNextPage.exe"
-
-if (-not (Test-Path $BuiltExe)) {
-    throw "Khong tim thay file exe sau khi build: $BuiltExe"
-}
-
-# ============================================================
-# Copy EXE to timestamped portable folder
-# ============================================================
-
-Copy-Item `
-    -Path $BuiltExe `
-    -Destination $PortableDir `
-    -Force
 
 $PortableExe = Join-Path $PortableDir "AutoNextPage.exe"
 
@@ -126,16 +102,20 @@ if (-not $SkipChromiumInstall) {
 
     # Chromium will be installed directly inside
     # the timestamped portable folder.
+    $PreviousBrowsersPath = $env:PLAYWRIGHT_BROWSERS_PATH
     $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $PortableDir "ms-playwright"
 
     Write-Host "PLAYWRIGHT_BROWSERS_PATH:"
     Write-Host $env:PLAYWRIGHT_BROWSERS_PATH
     Write-Host ""
 
-    & $Python -m playwright install chromium
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Playwright install chromium that bai. Hay xem log phia tren."
+    try {
+        & $Python -m playwright install chromium
+        if ($LASTEXITCODE -ne 0) {
+            throw "Playwright install chromium that bai. Hay xem log phia tren."
+        }
+    } finally {
+        $env:PLAYWRIGHT_BROWSERS_PATH = $PreviousBrowsersPath
     }
 }
 

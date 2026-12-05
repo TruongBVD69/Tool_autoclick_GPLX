@@ -12,4 +12,5 @@ profiles/*.json
 build/
 dist/
 packaging/output/
+!packaging/AutoNextPage.spec
 *.spec.bak
