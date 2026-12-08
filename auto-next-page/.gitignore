@@ -1,0 +1,16 @@
+config.json
+logs/*
+!logs/.gitkeep
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
+venv/
+.browser-profile/
+profiles/*.json
+!profiles/.gitkeep
+build/
+dist/
+packaging/output/
+!packaging/AutoNextPage.spec
+*.spec.bak
