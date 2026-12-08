@@ -4,7 +4,7 @@
 
 ## Cài đặt
 
-Mở `AutoNextPageSetup.exe` để cài trên Windows 64-bit. Bản cài đã kèm Chromium và mở thẳng giao diện học viên.
+Mở `AutoNextPageSetup-<version>.exe` để cài trên Windows 64-bit. Bản cài đã kèm Chromium và mở thẳng giao diện học viên.
 
 Nếu chạy giao diện học viên từ mã nguồn, dùng Python có Tkinter và chạy:
 
@@ -12,9 +12,17 @@ Nếu chạy giao diện học viên từ mã nguồn, dùng Python có Tkinter 
 cd D:\work\Git\Tool_autoclick_GPLX\auto-next-page
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements-release.txt
+python -m pip install -r requirements.txt
 python -m playwright install --no-shell chromium
 ```
+
+### Cập nhật qua OTA
+
+Từ bản 2.2.0, app kiểm tra OTA khi mở. Nếu máy chưa có khóa, dùng **Nhập khóa OTA** ở thanh dưới. App lưu khóa bằng Windows DPAPI tại `%LOCALAPPDATA%\AutoNextPage\ota-key.dpapi` theo tài khoản Windows. Tiến trình có thể nhận khóa qua biến môi trường `AUTONEXTPAGE_OTA_API_KEY`. App gửi khóa qua header `X-API-Key` tới máy chủ cập nhật.
+
+App kiểm tra kênh `stable` cho `AutoNextPage` trên Windows. Chọn **Không** để tiếp tục dùng bản hiện tại. Chọn **Có** để tải với thanh tiến độ và nút **Xem chi tiết phiên bản**, lấy nội dung từ trường `body`. Sau khi xác minh kích thước và SHA-256, app chạy bộ cài và tự đóng. Windows có thể hỏi quyền quản trị. Bộ cài mở phiên bản mới khi hoàn tất, rồi app mới xóa bộ cài đã tải. Dữ liệu học viên vẫn nằm tại `%LOCALAPPDATA%\AutoNextPage\students.dpapi`.
+
+Khi phát hành, tăng `APP_VERSION` trong `src/app_version.py`, chạy `tools/build_installer.ps1` và đăng file `AutoNextPageSetup-<version>.exe` lên website với app `AutoNextPage`, platform `windows`, channel `stable` và version khớp bộ cài. Định dạng phiên bản OTA là các phần số như `2.1.1`. Website phải cung cấp trường `digest` có dạng `sha256:...` trong metadata. API hiện dùng khóa xác thực cho cả các thao tác phát hành. Khi triển khai cho người dùng khác, cấp quyền tải riêng trên máy chủ trước khi phân phối khóa.
 
 ## Chạy app
 
@@ -36,7 +44,7 @@ Khi chuyển sang bài khác, app đọc lại riêng khóa vừa học và lưu
 
 Khi mở bài, app cuộn để đưa bộ đếm về giữa cửa sổ. Nếu nút `Trang sau` chưa bấm được hoặc EcoTek chưa chuyển trang sau khi bấm, trạng thái bên dưới tên học viên sẽ hiển thị bước đang chờ.
 
-Chế độ nhiều học viên dùng lại cách đọc phản hồi countdown và `data-end-time` của bản cũ. Mỗi phiên chỉ nhận dữ liệu của bài đang mở trong cửa sổ của học viên đó.
+App đọc phản hồi countdown và dữ liệu thời gian trên trang học. Mỗi phiên chỉ nhận dữ liệu của bài đang mở trong cửa sổ của học viên đó.
 
 Khung học viên hiển thị tổng giờ theo dữ liệu khóa học, số bài hoàn thành trên tổng số bài và thời gian hôm nay trên giới hạn 10 giờ. Thời gian hôm nay được tính từ số giây bộ đếm đã giảm trong lúc app theo dõi, lưu theo tài khoản và tự về 0 khi sang ngày mới. Khi đủ 10 giờ theo số liệu này, app dừng tự chuyển bài cho học viên đó.
 
@@ -48,114 +56,16 @@ Sau mỗi lần đăng nhập thành công, app quét danh sách khóa một l�
 
 `Lưu thông tin` và `Chạy` lưu số học viên, tài khoản và mật khẩu để nạp lại lần sau. Windows DPAPI mã hóa dữ liệu trong `%LOCALAPPDATA%\AutoNextPage\students.dpapi` theo tài khoản Windows hiện tại. Nút `Xóa thông tin` trên đầu mỗi khung xóa cả tài khoản, mật khẩu, khóa học, bài học và tiến độ đã lưu của học viên đó.
 
-## Chế độ cũ trong mã nguồn
-
-Các mục dưới đây dùng cho chế độ cũ chạy từ mã nguồn. Cài `requirements.txt` để dùng các chế độ này.
-
-Để mở giao diện theo dõi bài học cũ:
-
-```powershell
-python src\main.py --legacy-gui
-```
-
-Trong giao diện:
-
-1. Chọn hoặc tạo `Profile`.
-2. Nhập `Đường dẫn web`, thường là `https://daotaoltx.eco-tek.com.vn/`.
-3. Giữ `Selector nút` là `#next-slide-button` nếu web chưa đổi.
-4. Bấm `Bắt đầu / Tạm dừng`.
-5. Đăng nhập hoặc mở bài học trong cửa sổ Chromium Playwright.
-6. Bấm `Kiểm tra selector` để xác nhận app tìm được nút `Trang sau`.
-7. Bấm `Quét khóa học` để app đọc danh sách khóa/bài từ web đang đăng nhập.
-8. Bấm `Mở bài cần học` để tự mở bài đầu tiên chưa đạt 100%.
-
-`Chạy thử không click` dùng để kiểm tra timer và selector mà tuyệt đối không bấm nút.
-
-## Quét Khóa Và Bài Học
-
-Khi bấm `Quét khóa học`, app sẽ dùng chính Chromium Playwright đang đăng nhập để mở:
-
-```text
-https://daotaoltx.eco-tek.com.vn/slides/all?my=1
-```
-
-Sau đó app vào từng khóa để đọc danh sách bài. Kết quả hiện trong bảng `Khóa học và bài học`, gồm:
-
-- Tên khóa và tên bài.
-- Tiến trình `%`.
-- Bài đã xong/chưa xong.
-- Thời gian hoàn thành khóa nếu web hiển thị.
-- Tổng số bài đã xong.
-- Thời lượng phiên app hôm nay so với giới hạn 10 giờ.
-
-Kết quả quét được lưu tại:
-
-```text
-%LOCALAPPDATA%\AutoNextPage\logs\catalog\latest.json
-```
-
-Checkbox `Tự chuyển sang khóa/bài chưa xong` dùng catalog đã quét. Khi timer về 0 mà nút `Trang sau` không còn khả dụng, app sẽ mở bài/khóa chưa hoàn thành tiếp theo thay vì click tọa độ.
-
-## Nút Autoclick Tọa Độ
-
-Bấm `Thêm nút`, nhập:
-
-- `periodic`: click định kỳ theo số giây đã nhập, dùng để giữ phiên/tránh sleep.
-- `timer_zero`: click tọa độ khi timer về 0, chỉ dùng khi thật sự cần nút phụ theo tọa độ.
-
-Sau đó app sẽ cho chọn tọa độ bằng một lần click chuột trái trên overlay chụp màn hình. Có thể dùng `Test nút` hoặc `Test tất cả` để kiểm tra.
-
-## Profile Và Lịch Sử
-
-- Khi chạy từ mã nguồn hoặc bản portable, `profiles/`, `config.json` và `.browser-profile/` nằm cạnh ứng dụng.
-- Bản cài Windows lưu `profiles/`, `config.json` và `.browser-profile/` trong `%LOCALAPPDATA%\AutoNextPage`.
-- Mọi bản chạy ghi lịch sử vào `%LOCALAPPDATA%\AutoNextPage\logs\session-history.jsonl` và dữ liệu gỡ lỗi countdown vào thư mục `browser-debug` bên trong `logs` khi bật `Ghi debug`.
-
-Khi mở app GUI, app tự:
-
-- Nạp lại `logs/catalog/latest.json` nếu có để hiện ngay danh sách khóa/bài cũ.
-- Nạp lại `logs/browser-state.json` để lấy URL cuối cùng.
-- Mở Chromium Playwright bằng `.browser-profile/` đã lưu đăng nhập.
-- Vào lại URL cuối cùng nếu có, nếu không thì dùng URL trong profile.
-
-Sau khi timer về 0 và app chuyển bài bằng `Trang sau`, app tự quét lại catalog bằng tab phụ để bảng tiến trình cập nhật. Tab học chính không bị dùng để quét danh sách khóa.
-
-## CLI Browser
-
-```powershell
-python src\main.py --mode browser --url "https://daotaoltx.eco-tek.com.vn/" --debug
-```
-
-Chạy thử:
-
-```powershell
-python src\main.py --mode browser --url "https://daotaoltx.eco-tek.com.vn/" --dry-run --debug
-```
-
-Tự mở Chromium rồi bạn tự vào bài:
-
-```powershell
-python src\main.py --mode browser --manual
-```
-
-## Chế Độ OCR Cũ
-
-Chỉ dùng khi cần quay lại phương án chụp màn hình:
-
-```powershell
-python src\main.py --cli --calibrate --tesseract-cmd "C:\Program Files\Tesseract-OCR\tesseract.exe"
-python src\main.py --cli --debug --dry-run
-```
-
 ## Chạy Test
 
 ```powershell
+python -m pip install pytest
 python -m pytest
 ```
 
 ## Build Portable
 
-Môi trường Python dùng để build cần có Tkinter và Tcl/Tk. Cài `requirements-release.txt` trước khi chạy script.
+Môi trường Python dùng để build cần có Tkinter và Tcl/Tk. Cài `requirements.txt` trước khi chạy script.
 
 ```powershell
 cd D:\work\Git\Tool_autoclick_GPLX\auto-next-page
@@ -179,7 +89,7 @@ Cài Inno Setup rồi chạy:
 Kết quả:
 
 ```text
-release\installer\AutoNextPageSetup.exe
+release\installer\AutoNextPageSetup-<version>.exe
 ```
 
 - Build mặc định tải Chromium vào `ms-playwright` cạnh file `.exe`. Giữ thư mục này cùng file `.exe` khi chép bản portable sang máy khác.

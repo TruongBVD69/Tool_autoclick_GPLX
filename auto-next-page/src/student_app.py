@@ -35,7 +35,8 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(message)s", encoding="utf-8",
     )
     enable_windows_dpi_awareness()
-    run_student_login()
+    installer_to_clean = Path(sys.argv[2]) if len(sys.argv) == 3 and sys.argv[1] == "--ota-cleanup" else None
+    run_student_login(installer_to_clean)
     return 0
 
 

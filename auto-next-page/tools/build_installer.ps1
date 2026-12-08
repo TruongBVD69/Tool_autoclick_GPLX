@@ -13,6 +13,13 @@ $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $ReleaseRoot = [System.IO.Path]::GetFullPath($ReleaseRoot)
 Set-Location $ProjectRoot
 
+$VersionSource = Get-Content -LiteralPath (Join-Path $ProjectRoot "src\app_version.py") -Raw
+$VersionMatch = [regex]::Match($VersionSource, 'APP_VERSION = "([0-9]+(?:\.[0-9]+){2,3})"')
+if (-not $VersionMatch.Success) {
+    throw "Khong doc duoc APP_VERSION tu src/app_version.py."
+}
+$AppVersion = $VersionMatch.Groups[1].Value
+
 Write-Host "Project root: $ProjectRoot"
 
 # ============================================================
@@ -123,6 +130,7 @@ Write-Host "========================================"
 Write-Host ""
 
 & $Iscc `
+    "/DMyAppVersion=$AppVersion" `
     "/DPortableDir=$PortableDir" `
     "/DInstallerOutDir=$InstallerOutDir" `
     ".\packaging\AutoNextPage.iss"
@@ -135,7 +143,7 @@ if ($LASTEXITCODE -ne 0) {
 # Check installer
 # ============================================================
 
-$InstallerExe = Join-Path $InstallerOutDir "AutoNextPageSetup.exe"
+$InstallerExe = Join-Path $InstallerOutDir "AutoNextPageSetup-$AppVersion.exe"
 
 if (-not (Test-Path $InstallerExe)) {
     throw "Khong tim thay installer sau khi build: $InstallerExe"

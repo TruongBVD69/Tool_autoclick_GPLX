@@ -310,8 +310,7 @@ async def read_countdown(page: Page, site: str) -> tuple[TimerValue | None, bool
             text = await frame.evaluate(COUNTDOWN_TEXT_SCRIPT)
             timer, invalid_read = parse_countdown(text["scoped"], text["nearby"])
             if timer is None or timer.is_zero:
-                candidate = await frame.evaluate(COUNTDOWN_DOM_DATA_SCRIPT, True)
-                raw = candidate.get("raw") if candidate else None
+                raw = await frame.evaluate(COUNTDOWN_DOM_DATA_SCRIPT)
                 if raw is not None and float(raw) >= 1_000_000_000:
                     timer = timer_from_epoch_end_time(float(raw))
                     has_deadline = True

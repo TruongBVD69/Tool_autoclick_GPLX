@@ -28,7 +28,7 @@ Write-Host "Python:       $Python"
 & $Python -c "import PyInstaller; print(PyInstaller.__version__)" | Out-Null
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Chua cai PyInstaller trong moi truong Python dang dung. Chay: python -m pip install -r requirements-release.txt"
+    throw "Chua cai PyInstaller trong moi truong Python dang dung. Chay: python -m pip install -r requirements.txt"
 }
 
 # ============================================================

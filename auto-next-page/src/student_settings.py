@@ -51,11 +51,6 @@ def _dpapi(data: bytes, *, protect: bool) -> bytes:
         kernel32.LocalFree(result.data)
 
 
-def load_students(path: Path) -> tuple[int, list[tuple[str, str]], list[CourseCatalog | None]]:
-    count, students, catalogs, _ = load_student_state(path)
-    return count, students, catalogs
-
-
 def load_student_state(
     path: Path,
 ) -> tuple[int, list[tuple[str, str]], list[CourseCatalog | None], dict[str, StudyDay]]:
@@ -109,6 +104,22 @@ def save_students(
         },
     }
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    save_protected_data(path, data)
+
+
+def load_ota_key(path: Path) -> str:
+    try:
+        encrypted = path.read_bytes()
+    except FileNotFoundError:
+        return ""
+    return _dpapi(encrypted, protect=False).decode("utf-8")
+
+
+def save_ota_key(path: Path, key: str) -> None:
+    save_protected_data(path, key.encode("utf-8"))
+
+
+def save_protected_data(path: Path, data: bytes) -> None:
     encrypted = _dpapi(data, protect=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:

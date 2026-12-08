@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
-from typing import Iterable
 
 from timer_value import TimerValue
 
@@ -102,19 +101,6 @@ def _validate_timer_parts(hours: int, minutes: int, seconds: int) -> TimerValue:
     return TimerValue(hours=hours, minutes=minutes, seconds=seconds)
 
 
-def parse_timer_from_text_candidates(candidates: Iterable[str]) -> TimerValue:
-    errors: list[str] = []
-    for text in candidates:
-        if not _LABEL_PATTERN.search(text):
-            continue
-        try:
-            return parse_timer_from_visible_text(text)
-        except BrowserAutomationError as exc:
-            errors.append(str(exc))
-    details = "; ".join(errors[-3:]) if errors else "khong co text nao chua nhan Gio/Phut/Giay"
-    raise BrowserAutomationError(f"Khong doc duoc timer tu DOM: {details}")
-
-
 def parse_timer_from_countdown_text(text: str) -> TimerValue:
     try:
         return parse_timer_from_visible_text(text)
@@ -180,70 +166,18 @@ def timer_from_remaining_seconds(total_seconds: int | float) -> TimerValue:
 
 
 COUNTDOWN_DOM_DATA_SCRIPT = """
-(countdownOnly) => {
+() => {
   const selector = '.ect_countdown[data-end-time], [data-snippet="ect_countdown"][data-end-time]';
-  const nodes = document.querySelectorAll(countdownOnly ? selector : selector + ', [data-end-time]');
-  const isVisible = (node) => {
+  for (const node of document.querySelectorAll(selector)) {
     const style = window.getComputedStyle(node);
     const rect = node.getBoundingClientRect();
-    return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
-  };
-  const collectText = (node) => {
-    if (!node) return '';
-    if (node.nodeType === Node.TEXT_NODE) {
-      return node.textContent || '';
-    }
-    if (node.nodeType !== Node.ELEMENT_NODE) {
-      return '';
-    }
-    const tag = node.tagName ? node.tagName.toLowerCase() : '';
-    if (tag === 'script' || tag === 'style') {
-      return '';
-    }
-    let parts = [];
-    for (const child of node.childNodes) {
-      const value = collectText(child);
-      if (value) parts.push(value);
-    }
-    return parts.join(' ');
-  };
-  for (const node of nodes) {
-    const raw = node.getAttribute('data-end-time');
-    const end = Number.parseFloat(raw || '');
-    const text = collectText(node).replace(/\\s+/g, ' ').trim();
-    const innerText = (node.innerText || '').replace(/\\s+/g, ' ').trim();
-    const subtree = `${text} ${innerText}`.replace(/\\s+/g, ' ').trim();
-    const visible = isVisible(node);
-    const remaining = Number.isFinite(end) ? Math.max(0, end - Date.now() / 1000) : null;
-    if (visible) {
-      return {
-        remaining,
-        raw,
-        selector: node.id ? `#${node.id}` : node.className,
-        text,
-        innerText,
-        subtree,
-        outerHTML: (node.outerHTML || '').slice(0, 400),
-        visible
-      };
+    if (style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0) {
+      return node.getAttribute('data-end-time');
     }
   }
   return null;
 }
 """
-
-
-def timer_from_dom_countdown(candidate: dict[str, object]) -> TimerValue | None:
-    text = str(candidate.get("subtree") or candidate.get("innerText") or candidate.get("text") or "")
-    if text.strip():
-        try:
-            return parse_timer_from_countdown_text(text)
-        except BrowserAutomationError:
-            pass
-    remaining = candidate.get("remaining")
-    if isinstance(remaining, (int, float)) and remaining >= 0:
-        return timer_from_remaining_seconds(remaining)
-    return None
 
 
 def countdown_after_elapsed(value: TimerValue, elapsed: float) -> TimerValue:

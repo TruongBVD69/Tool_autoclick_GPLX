@@ -7,6 +7,7 @@ from PyInstaller.utils.hooks.tcl_tk import tcltk_info
 
 project_root = Path(SPECPATH).resolve().parent
 src_dir = project_root / "src"
+app_icon = project_root / "assets" / "AutoNextPage.ico"
 
 if not tcltk_info.available:
     raise SystemExit("The build Python must include tkinter and Tcl/Tk.")
@@ -15,7 +16,7 @@ a = Analysis(
     [str(src_dir / "student_app.py")],
     pathex=[str(src_dir)],
     binaries=[],
-    datas=[],
+    datas=[(str(app_icon), "assets"), (str(app_icon.with_suffix(".png")), "assets")],
     hiddenimports=[],
     excludes=["pytest", "tests"],
     noarchive=False,
@@ -35,6 +36,7 @@ exe = EXE(
     a.datas,
     exclude_binaries=False,
     name="AutoNextPage",
+    icon=str(app_icon),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
