@@ -46,7 +46,7 @@ Khi mở bài, app cuộn để đưa bộ đếm về giữa cửa sổ. Nếu 
 
 App đọc phản hồi countdown và dữ liệu thời gian trên trang học. Mỗi phiên chỉ nhận dữ liệu của bài đang mở trong cửa sổ của học viên đó.
 
-Khung học viên hiển thị tổng giờ theo dữ liệu khóa học, số bài hoàn thành trên tổng số bài và thời gian hôm nay trên giới hạn 10 giờ. Thời gian hôm nay được tính từ số giây bộ đếm đã giảm trong lúc app theo dõi, lưu theo tài khoản và tự về 0 khi sang ngày mới. Khi đủ 10 giờ theo số liệu này, app dừng tự chuyển bài cho học viên đó.
+Khung học viên hiển thị tổng giờ theo dữ liệu khóa học, số bài hoàn thành trên tổng số bài và thời gian hôm nay trên giới hạn 10 giờ. App tính thời gian hôm nay từ số giây bộ đếm đã giảm trong lúc theo dõi. Khi bấm **Thoát** hoặc đóng cửa sổ bằng **X**, app lưu thời gian theo từng tài khoản trước khi đóng. Mở lại trong cùng ngày sẽ tính tiếp từ số đã lưu. Sang ngày mới, bộ đếm thời gian học trong ngày bắt đầu từ 0. Khi đủ 10 giờ theo số liệu này, app dừng tự chuyển bài cho học viên đó.
 
 Khi học viên đang mở bài, khung của người đó hiển thị tên khóa, tên bài và thời gian còn lại theo bộ đếm của cửa sổ Chromium tương ứng.
 
