@@ -20,7 +20,7 @@ from playwright.async_api import Page
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
-from app_style import BORDER, CANVAS, FIELD, FONT, INK, NAVY, apply_style
+from app_style import DARK_THEME, FONT, LIGHT_THEME, ThemeTokens, apply_style
 from app_update import UpdateAuthError, UpdateError, UpdateRelease, cleanup_update, download_update, find_update, launch_update
 from app_version import APP_VERSION
 from course_catalog import (
@@ -31,6 +31,16 @@ from power import prevent_sleep, restore_sleep
 from runtime_paths import app_root, bundled_resource, local_data_root
 from student_navigation import LessonActivity, LessonNetworkCountdown, lesson_key, monitor_learning
 from student_settings import STUDENT_LIMIT, StudyDay, load_ota_key, load_student_state, save_ota_key, save_students
+from ui_widgets import (
+    ModernEntry,
+    NumberBadge,
+    PillButton,
+    RoundedSurface,
+    SegmentedControl,
+    SmoothProgressBar,
+    StatusPill,
+    ToastBanner,
+)
 
 
 LOGIN_URL = "https://daotaoltx.eco-tek.com.vn/web/login"
@@ -344,16 +354,45 @@ async def student_chromium():
             await browser.close()
 
 
+def _classify_student_status(message: str, *, is_running: bool, is_active: bool) -> tuple[str, str]:
+    text = (message or "").strip()
+    lower = text.lower()
+    if "đã đủ 10 giờ" in lower:
+        return ("Đủ 10 giờ", "warning")
+    if any(token in lower for token in ("không ", "chưa xác nhận", "nhập đủ", "đã thay đổi", "lỗi")):
+        return ("Cần kiểm tra", "danger")
+    if "đã hoàn thành" in lower or "cuối danh sách" in lower:
+        return ("Hoàn thành", "accent")
+    if not is_active:
+        return ("Sẵn sàng", "neutral")
+    if not is_running or "tạm dừng" in lower:
+        return ("Tạm dừng", "paused")
+    if not text:
+        return ("Đang chạy", "running")
+    if any(token in lower for token in ("chờ", "chưa chuyển", "thử lại", "đang đăng nhập", "đang quét")):
+        return ("Đang xử lý", "paused")
+    if any(token in lower for token in ("đang theo dõi", "đã đăng nhập", "đã bấm", "đã mở bài")):
+        return ("Đang học", "running")
+    return (text if len(text) <= 18 else "Đang hoạt động", "running")
+
+
 class StudentLogin(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title(f"Auto Next Page — v{APP_VERSION}")
         self.iconbitmap(default=str(bundled_resource("assets", "AutoNextPage.ico")))
-        self.geometry("1120x800")
-        self.minsize(850, 620)
+        self.geometry("1200x840")
+        self.minsize(900, 640)
         self.state("zoomed")
-        apply_style(self)
+
+        self.theme: ThemeTokens = LIGHT_THEME
+        apply_style(self, self.theme)
+
         self.bind("<Escape>", lambda _event: self.set_fullscreen(False))
+        self.bind("<F11>", lambda _event: self.toggle_fullscreen())
+        self.bind("<Control-s>", lambda _event: self.save_settings())
+        self.bind("<Control-S>", lambda _event: self.save_settings())
+
         self.settings_path = local_data_root() / "students.dpapi"
         self.update_key_path = local_data_root() / "ota-key.dpapi"
         self.count = tk.StringVar(value="1")
@@ -375,57 +414,122 @@ class StudentLogin(tk.Tk):
         self.worker = None
         self.cleared_courses: set[int] = set()
         self.scan_requests = [Event() for _ in range(STUDENT_LIMIT)]
-        self.scan_buttons: list[ttk.Button] = []
+        self.scan_buttons: list[PillButton] = []
         self.study_days: dict[str, StudyDay] = {}
         self.study_dirty = False
         self.last_study_save = monotonic()
         self.display_day = date.today()
+        self._wheel_remainder = 0
 
-        hero = ttk.Frame(self, style="Hero.TFrame", padding=(28, 18))
+        self._themed_surfaces: list[RoundedSurface] = []
+        self._themed_buttons: list[PillButton] = []
+        self._themed_entries: list[ModernEntry] = []
+        self._themed_pills: list[StatusPill] = []
+        self._themed_bars: list[SmoothProgressBar] = []
+        self._themed_controls: list[SegmentedControl] = []
+        self._themed_frames: list[tuple[tk.Misc, str]] = []
+
+        # Top Brand Bar
+        hero = ttk.Frame(self, style="Hero.TFrame", padding=(24, 12))
         hero.pack(fill="x")
         self.brand_icon = tk.PhotoImage(master=self, file=str(bundled_resource("assets", "AutoNextPage.png")))
         ttk.Label(hero, image=self.brand_icon, style="HeroSub.TLabel").grid(row=0, column=0, rowspan=2, padx=(0, 12))
-        ttk.Label(hero, text="Auto Next Page", style="HeroTitle.TLabel").grid(row=0, column=1, sticky="sw")
-        ttk.Label(hero, text="Quản lý phiên học EcoTek", style="HeroSub.TLabel").grid(row=1, column=1, sticky="nw")
+        title_row = ttk.Frame(hero, style="Hero.TFrame")
+        title_row.grid(row=0, column=1, sticky="sw")
+        ttk.Label(title_row, text="Auto Next Page", style="HeroTitle.TLabel").pack(side="left")
+        ttk.Label(title_row, text=f"v{APP_VERSION}", style="HeroBadge.TLabel").pack(side="left", padx=(10, 0), pady=(2, 0))
+        ttk.Label(hero, text="Trình điều phối phiên học EcoTek tự động", style="HeroSub.TLabel").grid(
+            row=1, column=1, sticky="nw"
+        )
         hero.columnconfigure(2, weight=1)
+
         tools = ttk.Frame(hero, style="Hero.TFrame")
         tools.grid(row=0, column=3, rowspan=2, sticky="e")
-        ttk.Button(tools, text="Lưu thông tin", style="Hero.TButton", command=self.save_settings).pack(
-            side="left", padx=(0, 8)
+        self.theme_button = PillButton(
+            tools, text="Giao diện tối", variant="hero", theme=self.theme, outer_bg_token="bg_header",
+            command=self.toggle_theme, padx=12, pady=6,
         )
-        self.fullscreen_button = ttk.Button(
-            tools, text="Toàn màn hình", style="Hero.TButton", command=self.toggle_fullscreen
+        self.theme_button.pack(side="left", padx=(0, 8))
+        self._themed_buttons.append(self.theme_button)
+
+        self.save_button = PillButton(
+            tools, text="Lưu thông tin", variant="hero", theme=self.theme, outer_bg_token="bg_header",
+            command=self.save_settings, padx=12, pady=6,
+        )
+        self.save_button.pack(side="left", padx=(0, 8))
+        self._themed_buttons.append(self.save_button)
+
+        self.fullscreen_button = PillButton(
+            tools, text="Toàn màn hình", variant="hero", theme=self.theme, outer_bg_token="bg_header",
+            command=self.toggle_fullscreen, padx=12, pady=6,
         )
         self.fullscreen_button.pack(side="left")
+        self._themed_buttons.append(self.fullscreen_button)
 
-        panel = ttk.Frame(self, padding=(22, 16, 22, 8))
+        panel = ttk.Frame(self, padding=(20, 14, 20, 8))
         panel.pack(fill="both", expand=True)
-        header = ttk.Frame(panel, style="Toolbar.TFrame", padding=(16, 9))
-        header.pack(fill="x")
+
+        # Command Toolbar
+        toolbar_surface = RoundedSurface(
+            panel, theme=self.theme, radius=12, padding=(16, 10), bg_token="bg_surface", outer_bg_token="bg_app"
+        )
+        toolbar_surface.pack(fill="x")
+        self._themed_surfaces.append(toolbar_surface)
+        header = toolbar_surface.body
         header.columnconfigure(0, weight=1, uniform="header_sides")
         header.columnconfigure(2, weight=1, uniform="header_sides")
+
         selection = ttk.Frame(header, style="Surface.TFrame")
         selection.grid(row=0, column=0, sticky="w")
-        ttk.Label(selection, text="Số học viên", style="Field.TLabel").pack(side="left")
-        self.count_picker = ttk.Combobox(
-            selection, textvariable=self.count, values=tuple(range(1, STUDENT_LIMIT + 1)), width=5, state="readonly"
+        ttk.Label(selection, text="Số học viên", style="Field.TLabel").pack(side="left", padx=(0, 10))
+        self.count_picker = SegmentedControl(
+            selection,
+            options=tuple(str(i) for i in range(1, STUDENT_LIMIT + 1)),
+            variable=self.count,
+            command=lambda _v: self.show_students(),
+            theme=self.theme,
+            outer_bg_token="bg_surface",
         )
-        self.count_picker.pack(side="left", padx=10)
-        self.count_picker.bind("<<ComboboxSelected>>", self.show_students)
+        self.count_picker.pack(side="left")
+        self._themed_controls.append(self.count_picker)
+
         controls = ttk.Frame(header, style="Surface.TFrame")
         controls.grid(row=0, column=1)
-        self.run_button = ttk.Button(
-            controls, text="▶  Chạy", style="Primary.TButton", command=self.start, width=10, state="disabled"
+        self.run_button = PillButton(
+            controls, text="▶  Chạy", variant="primary", theme=self.theme, outer_bg_token="bg_surface",
+            command=self.start, min_width=108, padx=16, pady=7, state="disabled",
         )
-        self.run_button.pack(side="left", padx=3)
-        self.pause_button = ttk.Button(controls, text="Ⅱ  Tạm dừng", command=self.toggle_monitor, width=12, state="disabled")
-        self.pause_button.pack(side="left", padx=3)
-        ttk.Button(controls, text="✕  Thoát", command=self.close, width=9).pack(side="left", padx=3)
-        ttk.Label(header, textvariable=self.monitor_status, style="Status.TLabel").grid(row=0, column=2, sticky="e")
+        self.run_button.pack(side="left", padx=4)
+        self._themed_buttons.append(self.run_button)
 
+        self.pause_button = PillButton(
+            controls, text="Ⅱ  Tạm dừng", variant="secondary", theme=self.theme, outer_bg_token="bg_surface",
+            command=self.toggle_monitor, min_width=122, padx=14, pady=7, state="disabled",
+        )
+        self.pause_button.pack(side="left", padx=4)
+        self._themed_buttons.append(self.pause_button)
+
+        self.exit_button = PillButton(
+            controls, text="✕  Thoát", variant="ghost", theme=self.theme, outer_bg_token="bg_surface",
+            command=self.close, min_width=90, padx=12, pady=7,
+        )
+        self.exit_button.pack(side="left", padx=4)
+        self._themed_buttons.append(self.exit_button)
+
+        status_holder = ttk.Frame(header, style="Surface.TFrame")
+        status_holder.grid(row=0, column=2, sticky="e")
+        self.global_status_pill = StatusPill(
+            status_holder, text="Sẵn sàng", tone="neutral", theme=self.theme, outer_bg_token="bg_surface"
+        )
+        self.global_status_pill.pack(side="right")
+        self._themed_pills.append(self.global_status_pill)
+
+        # Scrollable Student Board
         cards_area = ttk.Frame(panel)
-        cards_area.pack(fill="both", expand=True, pady=(14, 6))
-        viewport = self.cards_viewport = tk.Canvas(cards_area, highlightthickness=0, background=CANVAS, yscrollincrement=30)
+        cards_area.pack(fill="both", expand=True, pady=(12, 6))
+        viewport = self.cards_viewport = tk.Canvas(
+            cards_area, highlightthickness=0, background=self.theme.bg_app, yscrollincrement=24
+        )
         viewport.pack(side="left", fill="both", expand=True)
         page_scroll = ttk.Scrollbar(cards_area, orient="vertical", command=viewport.yview)
         page_scroll.pack(side="right", fill="y")
@@ -434,7 +538,7 @@ class StudentLogin(tk.Tk):
         self.cards_window = viewport.create_window(0, 0, window=cards, anchor="nw")
         viewport.bind("<Configure>", self.resize_student_board)
         cards.bind("<Configure>", lambda _event: viewport.configure(scrollregion=viewport.bbox("all")))
-        self.bind("<MouseWheel>", lambda event: viewport.yview_scroll(-int(event.delta / 120), "units"), add=True)
+        self.bind("<MouseWheel>", self._on_mousewheel, add=True)
         for column in range(2):
             cards.columnconfigure(column, weight=1, uniform="students")
 
@@ -442,87 +546,289 @@ class StudentLogin(tk.Tk):
         self.course_views: list[tuple[tk.StringVar, ttk.Treeview]] = []
         self.study_views: list[tuple[tk.StringVar, tk.StringVar, tk.IntVar]] = []
         self.activity_views: list[tuple[tk.StringVar, tk.StringVar, tk.StringVar]] = []
+        self.card_badges: list[StatusPill] = []
+        self.card_progress_bars: list[SmoothProgressBar] = []
+        self.card_progress_pcts: list[tk.StringVar] = []
+        self.card_timer_labels: list[ttk.Label] = []
+        self.card_expand_buttons: list[PillButton] = []
+        self.card_empty_labels: list[ttk.Label] = []
+        self.card_tree_wraps: list[tk.Frame] = []
+        self.card_index_badges: list[NumberBadge] = []
+
         for index in range(STUDENT_LIMIT):
-            card = ttk.Frame(cards, style="Card.TFrame", padding=15)
+            card = RoundedSurface(
+                cards, theme=self.theme, radius=14, padding=(16, 13),
+                bg_token="bg_surface", outer_bg_token="bg_app", shadow=True,
+            )
             row, column = divmod(index, 2)
-            card.grid(row=row, column=column, sticky="nsew", padx=7, pady=(0, 14))
-            card.columnconfigure((0, 1), weight=1, uniform="credentials")
-            card_header = ttk.Frame(card, style="Surface.TFrame")
-            card_header.grid(row=0, columnspan=2, sticky="ew", pady=(0, 12))
-            ttk.Label(card_header, text=f"Học viên {index + 1}", style="CardTitle.TLabel").pack(side="left")
+            card.grid(row=row, column=column, sticky="nsew", padx=8, pady=(0, 12))
+            self._themed_surfaces.append(card)
+            body = card.body
+            body.columnconfigure((0, 1), weight=1, uniform="credentials")
+
+            # Card Header
+            card_header = ttk.Frame(body, style="Surface.TFrame")
+            card_header.grid(row=0, columnspan=2, sticky="ew", pady=(0, 10))
+            card_header.columnconfigure(0, weight=1)
+            title_cluster = ttk.Frame(card_header, style="Surface.TFrame")
+            title_cluster.grid(row=0, column=0, sticky="w")
+
+            index_badge = NumberBadge(
+                title_cluster, number=index + 1, theme=self.theme, outer_bg_token="bg_surface"
+            )
+            index_badge.pack(side="left", padx=(0, 8))
+            self.card_index_badges.append(index_badge)
+
+            ttk.Label(title_cluster, text=f"Học viên {index + 1}", style="CardTitle.TLabel").pack(side="left")
+            card_badge = StatusPill(
+                title_cluster, text="Sẵn sàng", tone="neutral", theme=self.theme, outer_bg_token="bg_surface"
+            )
+            card_badge.pack(side="left", padx=(10, 0))
+            self.card_badges.append(card_badge)
+            self._themed_pills.append(card_badge)
+
             student_tools = ttk.Frame(card_header, style="Surface.TFrame")
-            student_tools.pack(side="right")
-            scan = ttk.Button(student_tools, text="Quét khóa học", style="Small.TButton", state="disabled",
-                              command=lambda index=index: self.request_scan(index))
+            student_tools.grid(row=0, column=1, sticky="e", padx=(8, 0))
+            scan = PillButton(
+                student_tools, text="Quét khóa học", variant="subtle", theme=self.theme,
+                outer_bg_token="bg_surface", padx=10, pady=5, font_size=8, state="disabled",
+                command=lambda index=index: self.request_scan(index),
+            )
             scan.pack(side="left", padx=(0, 6))
             self.scan_buttons.append(scan)
-            ttk.Button(student_tools, text="Xóa thông tin", style="Danger.TButton",
-                       command=lambda index=index: self.clear_student(index)).pack(side="left")
-            ttk.Label(card, text="Tài khoản", style="Field.TLabel").grid(row=1, column=0, sticky="w")
-            account = ttk.Entry(card, width=12)
+            self._themed_buttons.append(scan)
+
+            clear_btn = PillButton(
+                student_tools, text="Xóa", variant="danger_ghost", theme=self.theme,
+                outer_bg_token="bg_surface", padx=10, pady=5, font_size=8,
+                command=lambda index=index: self.clear_student(index),
+            )
+            clear_btn.pack(side="left")
+            self._themed_buttons.append(clear_btn)
+            for widget in (card_header, title_cluster, student_tools):
+                widget.bind("<Configure>", lambda _event, header=card_header, title=title_cluster, tools=student_tools:
+                            self.layout_card_header(header, title, tools))
+
+            # Credentials
+            ttk.Label(body, text="Tài khoản EcoTek", style="Field.TLabel").grid(row=1, column=0, sticky="w")
+            account = ModernEntry(body, is_password=False, theme=self.theme, outer_bg_token="bg_surface")
             account.grid(row=2, column=0, padx=(0, 7), pady=(4, 0), sticky="ew")
-            ttk.Label(card, text="Mật khẩu", style="Field.TLabel").grid(row=1, column=1, padx=(7, 0), sticky="w")
-            password = ttk.Entry(card, width=12, show="•")
+            self._themed_entries.append(account)
+
+            ttk.Label(body, text="Mật khẩu", style="Field.TLabel").grid(row=1, column=1, padx=(7, 0), sticky="w")
+            password = ModernEntry(body, is_password=True, theme=self.theme, outer_bg_token="bg_surface")
             password.grid(row=2, column=1, padx=(7, 0), pady=(4, 0), sticky="ew")
+            self._themed_entries.append(password)
+
             status = tk.StringVar()
-            status_label = ttk.Label(card, textvariable=status, style="Field.TLabel", wraplength=320)
-            status_label.grid(row=3, columnspan=2, sticky="ew", pady=(5, 2))
-            status_label.bind("<Configure>", lambda event: event.widget.configure(wraplength=event.width))
+            status.trace_add("write", lambda *_args, idx=index: self._sync_student_badge(idx))
+            status_label = ttk.Label(body, textvariable=status, style="SurfaceMuted.TLabel", wraplength=320)
+            status_label.grid(row=3, columnspan=2, sticky="ew", pady=(6, 4))
+            status_label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(120, event.width)))
             self.students.append((card, account, password, status))
 
-            activity = ttk.Frame(card, style="Activity.TFrame", padding=(12, 10))
-            activity.grid(row=4, columnspan=2, sticky="ew", pady=(5, 0))
+            # Focal Activity & Countdown Pod
+            activity_surface = RoundedSurface(
+                body, theme=self.theme, radius=12, padding=(14, 10),
+                bg_token="bg_activity", outer_bg_token="bg_surface", border_token=None, shadow=False,
+            )
+            activity_surface.grid(row=4, columnspan=2, sticky="ew", pady=(4, 0))
+            self._themed_surfaces.append(activity_surface)
+            activity = activity_surface.body
             activity.columnconfigure(0, weight=1)
+            activity.columnconfigure(1, weight=0)
+
             course_name, lesson_name, remaining = (tk.StringVar(value="—") for _ in range(3))
             self.activity_views.append((course_name, lesson_name, remaining))
-            for row, label, variable in ((0, "Khóa đang học", course_name), (2, "Bài đang học", lesson_name)):
+            for r_idx, label, variable in ((0, "KHÓA ĐANG HỌC", course_name), (2, "BÀI ĐANG HỌC", lesson_name)):
                 ttk.Label(activity, text=label, style="ActivityKey.TLabel").grid(
-                    row=row, column=0, sticky="w", pady=(4 if row else 0, 0)
+                    row=r_idx, column=0, sticky="w", pady=(5 if r_idx else 0, 0)
                 )
-                value = ttk.Label(activity, textvariable=variable, style="Activity.TLabel", wraplength=200, justify="left")
-                value.grid(row=row + 1, column=0, sticky="ew", padx=(0, 8))
-                value.bind("<Configure>", lambda event: event.widget.configure(wraplength=event.width))
-            timer = ttk.Frame(activity, style="Hero.TFrame", padding=(12, 8))
-            timer.grid(row=0, column=1, rowspan=4, sticky="ns")
-            ttk.Label(timer, text="Thời gian còn lại", style="TimerKey.TLabel").pack()
-            ttk.Label(timer, textvariable=remaining, style="Timer.TLabel", width=8, anchor="center").pack(expand=True)
+                value = ttk.Label(
+                    activity,
+                    textvariable=variable,
+                    style="Activity.TLabel" if r_idx == 0 else "ActivitySub.TLabel",
+                    wraplength=240,
+                    justify="left",
+                )
+                value.grid(row=r_idx + 1, column=0, sticky="ew", padx=(0, 12))
+                value.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(120, event.width)))
 
-            details = ttk.Frame(card, style="Surface.TFrame")
-            details.grid(row=5, columnspan=2, sticky="ew", pady=(12, 0))
-            ttk.Label(details, text="Thông tin khóa học", style="SectionTitle.TLabel").pack(anchor="w")
-            summary = tk.StringVar(value="Chưa quét khóa học.")
-            ttk.Label(details, textvariable=summary, style="Field.TLabel").pack(anchor="w", pady=(3, 2))
-            totals = tk.StringVar(value="Tổng giờ đã học: 0 phút  ·  Bài đã xong: 0/0")
-            today = tk.StringVar(value="Đã học hôm nay: 0 phút / 10 giờ")
-            daily_progress = tk.IntVar()
-            ttk.Label(details, textvariable=totals, style="Surface.TLabel").pack(anchor="w")
-            ttk.Label(details, textvariable=today, style="Field.TLabel").pack(anchor="w", pady=(6, 3))
-            ttk.Progressbar(details, variable=daily_progress, maximum=DEFAULT_DAILY_LIMIT_SECONDS).pack(
-                fill="x", pady=(0, 8)
+            timer_surface = RoundedSurface(
+                activity, theme=self.theme, radius=10, padding=(14, 8),
+                bg_token="bg_timer", outer_bg_token="bg_activity", border_token=None, shadow=False,
+                fixed_width=204,
             )
+            timer_surface.grid(row=0, column=1, rowspan=4, sticky="ns")
+            self._themed_surfaces.append(timer_surface)
+            timer = timer_surface.body
+            ttk.Label(timer, text="THỜI GIAN CÒN LẠI", style="TimerKey.TLabel").pack()
+            timer_val = ttk.Label(timer, textvariable=remaining, style="Timer.TLabel", width=8, anchor="center")
+            timer_val.pack(expand=True, pady=(2, 0))
+            self.card_timer_labels.append(timer_val)
+
+            # Daily Study Progress & Course Tree
+            details = ttk.Frame(body, style="Surface.TFrame")
+            details.grid(row=5, columnspan=2, sticky="ew", pady=(10, 0))
+
+            totals = tk.StringVar(value="Tổng giờ EcoTek: 0 phút  ·  Bài đã xong: 0/0")
+            today = tk.StringVar(value="Đã học hôm nay: 0 phút / 10 giờ")
+            daily_pct = tk.StringVar(value="0%")
+            daily_progress = tk.IntVar()
             self.study_views.append((totals, today, daily_progress))
-            table = ttk.Treeview(details, columns=("progress",), show="tree headings", height=1)
+            self.card_progress_pcts.append(daily_pct)
+
+            ttk.Label(details, textvariable=totals, style="Surface.TLabel").pack(anchor="w")
+            daily_row = ttk.Frame(details, style="Surface.TFrame")
+            daily_row.pack(fill="x", pady=(8, 4))
+            ttk.Label(daily_row, textvariable=today, style="Field.TLabel").pack(side="left")
+            ttk.Label(daily_row, textvariable=daily_pct, style="Field.TLabel").pack(side="right")
+
+            pbar = SmoothProgressBar(
+                details, maximum=DEFAULT_DAILY_LIMIT_SECONDS, theme=self.theme, outer_bg_token="bg_surface", height=10
+            )
+            pbar.pack(fill="x", pady=(0, 12))
+            self.card_progress_bars.append(pbar)
+            self._themed_bars.append(pbar)
+
+            tree_header = ttk.Frame(details, style="Surface.TFrame")
+            tree_header.pack(fill="x", pady=(0, 4))
+            tree_header.columnconfigure(0, weight=1)
+            ttk.Label(tree_header, text="Thông tin khóa học", style="SectionTitle.TLabel").grid(row=0, column=0, sticky="w")
+            summary = tk.StringVar(value="Chưa quét khóa học.")
+            summary_label = ttk.Label(tree_header, textvariable=summary, style="SurfaceMuted.TLabel")
+            summary_label.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+            summary_label.bind("<Configure>", lambda event: event.widget.configure(wraplength=event.width))
+
+            expand_btn = PillButton(
+                tree_header, text="Mở rộng", variant="ghost", theme=self.theme,
+                outer_bg_token="bg_surface", padx=8, pady=3, font_size=8, bold=False,
+                command=lambda idx=index: self.toggle_course_tree(idx),
+            )
+            expand_btn.grid(row=0, column=1, sticky="e", padx=(8, 0))
+            self.card_expand_buttons.append(expand_btn)
+            self._themed_buttons.append(expand_btn)
+
+            empty_lbl = ttk.Label(
+                details,
+                text="Chưa có dữ liệu khóa học. Nhấn \"▶ Chạy\" để đăng nhập và quét tiến độ EcoTek.",
+                style="SurfaceMuted.TLabel",
+            )
+            empty_lbl.pack(fill="x", pady=(0, 6))
+            empty_lbl.bind("<Configure>", lambda event: event.widget.configure(wraplength=event.width))
+            self.card_empty_labels.append(empty_lbl)
+
+            tree_wrap = tk.Frame(details, background=self.theme.border_subtle, bd=0, padx=1, pady=1)
+            tree_wrap.pack(fill="x")
+            self.card_tree_wraps.append(tree_wrap)
+            self._themed_frames.append((tree_wrap, "border_subtle"))
+
+            table = ttk.Treeview(tree_wrap, columns=("progress",), show="tree headings", height=1)
             table.heading("#0", text="Khóa học / Bài học", anchor="w")
-            table.heading("progress", text="Tiến độ")
+            table.heading("progress", text="Tiến độ", anchor="center")
             table.column("#0", width=220, minwidth=32, stretch=True)
-            table.column("progress", width=max(94, round(self.winfo_fpixels("64p"))), stretch=False, anchor="center")
-            table.tag_configure("alternate", background=FIELD)
-            table.tag_configure("course", font=(FONT, 10, "bold"))
+            table.column("progress", width=max(92, round(self.winfo_fpixels("62p"))), stretch=False, anchor="center")
+            table.tag_configure("alternate", background=self.theme.bg_surface_alt)
+            table.tag_configure("course", font=(FONT, 9, "bold"))
+            table.tag_configure("done", foreground=self.theme.success_fg)
+            table.tag_configure("active", foreground=self.theme.accent_soft_fg)
+            table.tag_configure("pending", foreground=self.theme.text_muted)
             table.pack(fill="x")
             for event_name in ("<<TreeviewOpen>>", "<<TreeviewClose>>"):
-                table.bind(event_name, lambda event: event.widget.after_idle(self.resize_course_table, event.widget))
+                table.bind(event_name, lambda event, idx=index: event.widget.after_idle(self._on_tree_toggled, idx))
             self.course_views.append((summary, table))
 
-        footer = ttk.Frame(panel)
+        # Footer Bar
+        footer = ttk.Frame(panel, padding=(2, 4, 2, 2))
         footer.pack(fill="x")
         ttk.Label(footer, textvariable=self.save_status, style="Muted.TLabel").pack(side="left")
-        self.ota_key_button = ttk.Button(footer, text="Nhập khóa OTA", style="Small.TButton", command=self.configure_ota_key)
+        self.ota_key_button = PillButton(
+            footer, text="Nhập khóa OTA", variant="secondary", theme=self.theme, outer_bg_token="bg_app",
+            command=self.configure_ota_key, padx=10, pady=4, font_size=8,
+        )
+        self._themed_buttons.append(self.ota_key_button)
         ttk.Label(footer, textvariable=self.update_status, style="Muted.TLabel").pack(side="right")
+
+        self.toast = ToastBanner(self, theme=self.theme)
+
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.restore_settings()
         self.show_students()
         self.after(100, self.refresh)
         self.after_idle(self.check_for_update)
+
+    def _on_mousewheel(self, event: tk.Event) -> None:
+        widget = event.widget
+        if isinstance(widget, (tk.Text, ScrolledText)):
+            return
+        self._wheel_remainder += event.delta
+        steps = int(self._wheel_remainder / 120)
+        if steps:
+            self._wheel_remainder -= steps * 120
+            self.cards_viewport.yview_scroll(-steps, "units")
+
+    def toggle_theme(self) -> None:
+        self.theme = DARK_THEME if not self.theme.is_dark else LIGHT_THEME
+        apply_style(self, self.theme)
+        self.cards_viewport.configure(background=self.theme.bg_app)
+        self.theme_button.configure(text="Giao diện sáng" if self.theme.is_dark else "Giao diện tối")
+        for surface in self._themed_surfaces:
+            surface.apply_theme(self.theme)
+        for button in self._themed_buttons:
+            button.apply_theme(self.theme)
+        for entry in self._themed_entries:
+            entry.apply_theme(self.theme)
+        for pill in self._themed_pills:
+            pill.apply_theme(self.theme)
+        for bar in self._themed_bars:
+            bar.apply_theme(self.theme)
+        for ctrl in self._themed_controls:
+            ctrl.apply_theme(self.theme)
+        for frame, token in self._themed_frames:
+            frame.configure(background=getattr(self.theme, token))
+        for badge in self.card_index_badges:
+            badge.apply_theme(self.theme)
+        for _, table in self.course_views:
+            table.tag_configure("alternate", background=self.theme.bg_surface_alt)
+            table.tag_configure("done", foreground=self.theme.success_fg)
+            table.tag_configure("active", foreground=self.theme.accent_soft_fg)
+            table.tag_configure("pending", foreground=self.theme.text_muted)
+        self.toast.apply_theme(self.theme)
+        self.toast.show("Đã chuyển sang giao diện tối." if self.theme.is_dark else "Đã chuyển sang giao diện sáng.")
+
+    def _sync_student_badge(self, index: int) -> None:
+        message = self.students[index][3].get()
+        is_active = index < int(self.count.get()) and self.worker is not None and index not in self.cleared_courses
+        label, tone = _classify_student_status(message, is_running=self.running.is_set(), is_active=is_active)
+        self.card_badges[index].set_status(label, tone)
+
+    def _sync_global_status_pill(self, text: str) -> None:
+        lower = text.lower()
+        if "tạm dừng" in lower:
+            tone = "paused"
+        elif "đang theo dõi" in lower:
+            tone = "running"
+        else:
+            tone = "neutral"
+        self.global_status_pill.set_status(text, tone)
+
+    def _on_tree_toggled(self, index: int) -> None:
+        _, table = self.course_views[index]
+        self.resize_course_table(table)
+        children = table.get_children()
+        any_open = any(table.item(item, "open") for item in children)
+        self.card_expand_buttons[index].configure(text="Thu gọn" if any_open else "Mở rộng")
+
+    def toggle_course_tree(self, index: int) -> None:
+        _, table = self.course_views[index]
+        children = table.get_children()
+        if not children:
+            return
+        should_open = not any(table.item(item, "open") for item in children)
+        for item in children:
+            table.item(item, open=should_open)
+        self.resize_course_table(table)
+        self.card_expand_buttons[index].configure(text="Thu gọn" if should_open else "Mở rộng")
 
     def toggle_fullscreen(self) -> None:
         self.set_fullscreen(not self.attributes("-fullscreen"))
@@ -616,7 +922,10 @@ class StudentLogin(tk.Tk):
             if self.worker is None:
                 self.run_button.configure(state="normal")
         elif isinstance(result, Path):
-            self.flush_study_days()
+            if not self.flush_study_days():
+                self.run_button.configure(state="normal")
+                self.update_status.set("Hãy lưu thời gian học trước khi cài bản cập nhật.")
+                return
             try:
                 launch_update(result)
             except OSError:
@@ -631,9 +940,10 @@ class StudentLogin(tk.Tk):
         self.downloaded_bytes.set(0)
         dialog = self.update_dialog = tk.Toplevel(self)
         dialog.title(f"Cập nhật lên {release.version}")
+        dialog.configure(background=self.theme.bg_surface)
         dialog.transient(self)
         dialog.protocol("WM_DELETE_WINDOW", lambda: None)
-        content = ttk.Frame(dialog, padding=18)
+        content = ttk.Frame(dialog, style="Dialog.TFrame", padding=20)
         content.pack(fill="both", expand=True)
         description = tk.StringVar(value="Đang tải bộ cài…")
 
@@ -645,14 +955,17 @@ class StudentLogin(tk.Tk):
                 description.set(f"Đang tải {received / 1024**2:.1f} / {release.size / 1024**2:.1f} MB "
                                 f"({received * 100 // release.size}%)")
 
-        ttk.Label(content, textvariable=description).pack(anchor="w")
+        ttk.Label(content, textvariable=description, style="Dialog.TLabel").pack(anchor="w")
         ttk.Progressbar(content, length=380, maximum=release.size, variable=self.downloaded_bytes).pack(
-            fill="x", pady=(8, 12)
+            fill="x", pady=(10, 14)
         )
-        details_panel = ttk.Frame(content)
-        details = ScrolledText(details_panel, width=52, height=12, wrap="word", font=(FONT, 10),
-                               background=FIELD, foreground=INK, relief="flat", borderwidth=0, padx=9, pady=8,
-                               highlightthickness=1, highlightbackground=BORDER)
+        details_panel = ttk.Frame(content, style="Dialog.TFrame")
+        details = ScrolledText(
+            details_panel, width=52, height=12, wrap="word", font=(FONT, 10),
+            background=self.theme.entry_bg, foreground=self.theme.text_primary,
+            relief="flat", borderwidth=0, padx=10, pady=8,
+            highlightthickness=1, highlightbackground=self.theme.border_subtle,
+        )
         details.insert("1.0", release.notes.strip() or "Bản này chưa có ghi chú phát hành.")
         details.configure(state="disabled")
         details.pack(fill="both", expand=True)
@@ -662,7 +975,7 @@ class StudentLogin(tk.Tk):
                 details_panel.pack_forget()
                 details_button.configure(text="Xem chi tiết phiên bản")
             else:
-                details_panel.pack(fill="both", expand=True, pady=(8, 0))
+                details_panel.pack(fill="both", expand=True, pady=(10, 0))
                 details_button.configure(text="Ẩn chi tiết phiên bản")
 
         details_button = ttk.Button(content, text="Xem chi tiết phiên bản", command=toggle_details)
@@ -687,7 +1000,7 @@ class StudentLogin(tk.Tk):
             if catalog is not None:
                 self.show_courses(index, CourseScan(course_summary(catalog), catalog))
 
-    def save_settings(self) -> None:
+    def save_settings(self) -> bool:
         saved = [(account.get().strip(), password.get()) for _, account, password, _ in self.students]
         try:
             _, previous, catalogs, _ = load_student_state(self.settings_path)
@@ -697,6 +1010,7 @@ class StudentLogin(tk.Tk):
             save_students(self.settings_path, int(self.count.get()), saved, catalogs, self.study_days)
         except (OSError, ValueError):
             self.save_status.set("Không lưu được thông tin trên Windows.")
+            return False
         else:
             active = {account for account, _ in saved}
             self.study_days = {account: day for account, day in self.study_days.items() if account in active}
@@ -705,6 +1019,8 @@ class StudentLogin(tk.Tk):
                 self.show_courses(index, CourseScan("Chưa quét khóa học."))
                 self.refresh_study_label(index)
             self.save_status.set("Đã lưu thông tin trên máy này.")
+            self.toast.show("Đã lưu thông tin học viên trên máy này.", tone="success")
+            return True
 
     def show_students(self, _event=None) -> None:
         count = int(self.count.get())
@@ -719,26 +1035,44 @@ class StudentLogin(tk.Tk):
     def resize_student_board(self, _event=None) -> None:
         viewport = self.cards_viewport
         available = viewport.winfo_width()
-        width = min(available, 820 if self.count.get() == "1" else 1480)
+        width = min(available, 860 if self.count.get() == "1" else 1520)
         viewport.itemconfigure(self.cards_window, width=width)
-        viewport.coords(self.cards_window, (available - width) // 2, 0)
+        viewport.coords(self.cards_window, max(0, (available - width) // 2), 0)
+
+    @staticmethod
+    def layout_card_header(header: ttk.Frame, title: ttk.Frame, tools: ttk.Frame) -> None:
+        fits = header.winfo_width() >= title.winfo_reqwidth() + tools.winfo_reqwidth() + 8
+        row = 0 if fits else 1
+        if tools.grid_info().get("row") == row:
+            return
+        if fits:
+            tools.grid_configure(row=0, column=1, columnspan=1, padx=(8, 0), pady=0)
+        else:
+            tools.grid_configure(row=1, column=0, columnspan=2, padx=0, pady=(4, 0))
 
     def clear_student(self, index: int) -> None:
+        _, account, password, _ = self.students[index]
+        has_data = account.get().strip() or password.get() or self.course_views[index][1].get_children()
+        if has_data and not messagebox.askyesno(
+            "Xóa thông tin",
+            f"Bạn có muốn xóa tài khoản, mật khẩu và toàn bộ tiến độ đã lưu của Học viên {index + 1}?",
+            parent=self,
+        ):
+            return
         try:
             count, saved, catalogs, _ = load_student_state(self.settings_path)
             removed_account = saved[index][0]
             saved[index] = ("", "")
             catalogs[index] = None
             remaining_days = dict(self.study_days)
-            if not any(account == removed_account for account, _ in saved):
+            if not any(acc == removed_account for acc, _ in saved):
                 remaining_days.pop(removed_account, None)
             save_students(self.settings_path, count, saved, catalogs, remaining_days)
         except (OSError, ValueError):
             self.save_status.set("Không xóa được thông tin đã lưu trên Windows.")
             return
-        _, account, password, _ = self.students[index]
-        account.delete(0, tk.END)
-        password.delete(0, tk.END)
+        account.clear()
+        password.clear()
         self.study_days = remaining_days
         self.study_dirty = False
         self.refresh_study_label(index)
@@ -747,7 +1081,10 @@ class StudentLogin(tk.Tk):
         self.scan_buttons[index].configure(text="Quét khóa học", state="disabled")
         self.show_activity(index, LessonActivity())
         self.show_courses(index, CourseScan("Chưa quét khóa học."))
-        self.save_status.set(f"Đã xóa thông tin đã lưu của học viên {index + 1}.")
+        self.students[index][3].set("")
+        msg = f"Đã xóa thông tin đã lưu của học viên {index + 1}."
+        self.save_status.set(msg)
+        self.toast.show(msg, tone="warning")
 
     def request_scan(self, index: int) -> None:
         button = self.scan_buttons[index]
@@ -764,25 +1101,52 @@ class StudentLogin(tk.Tk):
         total = format_duration(catalog.completed_seconds if catalog else 0)
         done = catalog.completed_lessons if catalog else 0
         lessons = catalog.total_lessons if catalog else 0
-        self.study_views[index][0].set(f"Tổng giờ đã học: {total}  ·  Bài đã xong: {done}/{lessons}")
+        self.study_views[index][0].set(f"Tổng giờ EcoTek: {total}  ·  Bài đã xong: {done}/{lessons}")
         expanded = {table.item(item, "text") for item in table.get_children() if table.item(item, "open")}
         table.delete(*table.get_children())
-        for course_index, course in enumerate(result.catalog.courses if result.catalog else ()):
+        courses = result.catalog.courses if result.catalog else ()
+        if courses:
+            self.card_empty_labels[index].pack_forget()
+            self.card_tree_wraps[index].pack(fill="x")
+        else:
+            self.card_tree_wraps[index].pack_forget()
+            if not self.card_empty_labels[index].winfo_manager():
+                self.card_empty_labels[index].pack(fill="x", pady=(0, 4))
+
+        for course_index, course in enumerate(courses):
             percent = f"{course.progress_percent}%" if course.progress_percent is not None else "—"
-            tags = ("course", "alternate") if course_index % 2 else ("course",)
+            status_tag = (
+                "done" if course.progress_percent == 100
+                else ("active" if (course.progress_percent or 0) > 0 else "pending")
+            )
+            tags = ("course", status_tag, "alternate") if course_index % 2 else ("course", status_tag)
             group = table.insert("", "end", text=course.title, values=(percent,), tags=tags, open=course.title in expanded)
             for lesson_index, lesson in enumerate(course.lessons):
                 percent = f"{lesson.progress_percent}%" if lesson.progress_percent is not None else "—"
-                table.insert(group, "end", text=lesson.title, values=(percent,),
-                             tags=("alternate",) if lesson_index % 2 == 0 else ())
+                l_tag = (
+                    "done" if lesson.progress_percent == 100
+                    else ("active" if (lesson.progress_percent or 0) > 0 else "pending")
+                )
+                l_tags = (l_tag, "alternate") if lesson_index % 2 == 0 else (l_tag,)
+                table.insert(group, "end", text=lesson.title, values=(percent,), tags=l_tags)
         self.resize_course_table(table)
+        any_open = any(table.item(item, "open") for item in table.get_children())
+        self.card_expand_buttons[index].configure(text="Thu gọn" if any_open else "Mở rộng")
 
     def show_activity(self, index: int, activity: LessonActivity) -> None:
         course, lesson, remaining = self.activity_views[index]
         course.set(activity.course or "—")
         lesson.set(activity.lesson or "—")
         timer = activity.remaining
-        remaining.set(f"{timer.hours:02d}:{timer.minutes:02d}:{timer.seconds:02d}" if timer else "—")
+        if timer:
+            remaining.set(f"{timer.hours:02d}:{timer.minutes:02d}:{timer.seconds:02d}")
+            total_s = timer.hours * 3600 + timer.minutes * 60 + timer.seconds
+            self.card_timer_labels[index].configure(
+                style="TimerUrgent.TLabel" if total_s <= 60 else "Timer.TLabel"
+            )
+        else:
+            remaining.set("—")
+            self.card_timer_labels[index].configure(style="Timer.TLabel")
 
     @staticmethod
     def resize_course_table(table: ttk.Treeview) -> None:
@@ -830,10 +1194,13 @@ class StudentLogin(tk.Tk):
         account = self.students[index][1].get().strip()
         record = self.study_days.get(account)
         seconds = record.seconds_on(self.display_day) if record else 0
-        observed = format_duration(seconds)
+        observed = f"{seconds} giây" if 0 < seconds < 60 else format_duration(seconds)
         _, today, progress = self.study_views[index]
         today.set(f"Đã học hôm nay: {observed} / {format_duration(DEFAULT_DAILY_LIMIT_SECONDS)}")
         progress.set(seconds)
+        self.card_progress_bars[index].set(seconds)
+        pct = min(100, int(seconds * 100 / DEFAULT_DAILY_LIMIT_SECONDS)) if DEFAULT_DAILY_LIMIT_SECONDS else 0
+        self.card_progress_pcts[index].set(f"{pct}%")
 
     def apply_study_update(self, index: int, update: StudyUpdate) -> None:
         if index in self.cleared_courses or self.students[index][1].get().strip() != update.account:
@@ -847,27 +1214,35 @@ class StudentLogin(tk.Tk):
         if update.day.seconds >= DEFAULT_DAILY_LIMIT_SECONDS:
             self.flush_study_days()
 
-    def flush_study_days(self) -> None:
+    def flush_study_days(self) -> bool:
         if not self.study_dirty:
-            return
+            return True
         self.last_study_save = monotonic()
         try:
             count, saved, catalogs, _ = load_student_state(self.settings_path)
             save_students(self.settings_path, count, saved, catalogs, self.study_days)
         except (OSError, ValueError):
             self.save_status.set("Không lưu được thời gian học trên Windows.")
-        else:
-            self.study_dirty = False
+            logging.warning("Could not save the current study totals")
+            return False
+        self.study_dirty = False
+        return True
 
     def toggle_monitor(self) -> None:
         if self.running.is_set():
             self.running.clear()
             self.pause_button.configure(text="▶  Tiếp tục")
             self.monitor_status.set("Đã tạm dừng theo dõi")
+            self._sync_global_status_pill("Đã tạm dừng")
+            self.toast.show("Đã tạm dừng theo dõi bộ đếm.", tone="warning")
         else:
             self.running.set()
             self.pause_button.configure(text="Ⅱ  Tạm dừng")
             self.monitor_status.set("Đang theo dõi")
+            self._sync_global_status_pill("Đang theo dõi")
+            self.toast.show("Đã tiếp tục theo dõi bộ đếm.", tone="success")
+        for idx in range(int(self.count.get())):
+            self._sync_student_badge(idx)
 
     def start(self) -> None:
         students = self.students[:int(self.count.get())]
@@ -882,23 +1257,29 @@ class StudentLogin(tk.Tk):
             else:
                 status.set("")
         if missing_input:
+            self.toast.show("Vui lòng nhập đầy đủ tài khoản và mật khẩu.", tone="danger")
             return
 
-        self.save_settings()
+        self.refresh_display_day()
+        if not self.save_settings():
+            return
         self.count_picker.configure(state="disabled")
         self.run_button.configure(state="disabled")
         self.running.set()
         self.pause_button.configure(text="Ⅱ  Tạm dừng", state="normal")
         self.monitor_status.set("Đang theo dõi")
+        self._sync_global_status_pill("Đang theo dõi")
         self.cleared_courses.clear()
         for request, button in zip(self.scan_requests, self.scan_buttons):
             request.clear()
             button.configure(text="Quét khóa học", state="disabled")
-        for index, (_, _, _, status) in enumerate(students):
+        self.worker = Thread(target=self.run_sessions, args=(credentials, dict(self.study_days)), daemon=True)
+        for index, (_, account, password, status) in enumerate(students):
+            account.set_disabled(True)
+            password.set_disabled(True)
             self.show_activity(index, LessonActivity())
             self.course_views[index][0].set("Đang chờ đăng nhập…")
             status.set("Đang đăng nhập…")
-        self.worker = Thread(target=self.run_sessions, args=(credentials, dict(self.study_days)), daemon=True)
         self.worker.start()
 
     def run_sessions(self, credentials: list[tuple[str, str]], study_days: dict[str, StudyDay]) -> None:
@@ -914,8 +1295,7 @@ class StudentLogin(tk.Tk):
             credentials.clear()
             restore_sleep()
 
-    def refresh(self) -> None:
-        self.refresh_update()
+    def process_session_updates(self) -> None:
         while True:
             try:
                 index, status = self.updates.get_nowait()
@@ -935,37 +1315,56 @@ class StudentLogin(tk.Tk):
             elif isinstance(status, ScanAvailability):
                 ready = status.ready and index not in self.cleared_courses
                 self.scan_buttons[index].configure(text="Quét khóa học", state="normal" if ready else "disabled")
-            else:
+            elif index not in self.cleared_courses:
                 self.students[index][3].set(status)
 
+    def refresh_display_day(self) -> None:
         today = date.today()
         if self.display_day != today:
             self.display_day = today
             for index in range(STUDENT_LIMIT):
                 self.refresh_study_label(index)
-        if monotonic() - self.last_study_save >= 15:
-            self.flush_study_days()
+
+    def refresh(self) -> None:
+        self.refresh_update()
+        self.process_session_updates()
+        self.refresh_display_day()
         if self.worker is not None and not self.worker.is_alive():
-            self.flush_study_days()
+            # The worker can publish its last update after the first drain and before it exits.
+            self.process_session_updates()
             self.worker = None
             self.count_picker.configure(state="readonly")
             self.run_button.configure(state="normal")
             self.running.clear()
             self.pause_button.configure(text="Ⅱ  Tạm dừng", state="disabled")
             self.monitor_status.set("Sẵn sàng")
+            self._sync_global_status_pill("Sẵn sàng")
+            for idx, (_, account, password, _) in enumerate(self.students):
+                account.set_disabled(False)
+                password.set_disabled(False)
+                self._sync_student_badge(idx)
             for button in self.scan_buttons:
                 button.configure(text="Quét khóa học", state="disabled")
+            if not self.stop.is_set():
+                self.flush_study_days()
         if self.stop.is_set() and self.worker is None:
+            if self.flush_study_days():
+                self.destroy()
+                return
+            self.stop.clear()
+            self.run_button.configure(state="normal")
+            self.save_status.set("Chưa lưu được thời gian học. Hãy bấm Thoát lần nữa để thử lưu lại.")
+        elif monotonic() - self.last_study_save >= 15:
             self.flush_study_days()
-            self.destroy()
-        else:
-            self.after(100, self.refresh)
+        self.after(100, self.refresh)
 
     def close(self) -> None:
-        if self.update_dialog is not None:
+        if self.update_dialog is not None or self.stop.is_set():
             return
         self.stop.set()
-        self.withdraw()
+        self.run_button.configure(state="disabled")
+        self.pause_button.configure(state="disabled")
+        self.save_status.set("Đang lưu thời gian học trước khi thoát…")
 
 
 def run_student_login(installer_to_clean: Path | None = None) -> None:
